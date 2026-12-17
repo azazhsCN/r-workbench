@@ -1,12 +1,12 @@
 # 统计验证结果（真实生成器 + 独立 oracle）
 
 R 版本：R version 4.6.0 (2026-04-24 ucrt)
-生成时间：2026-11-23 16:06:53
-fixtures 目录：_hooked_demo
+生成时间：2026-12-17 20:48:45
+fixtures 目录：generated
 被测代码：src/renderer/src/services/rService.ts（esbuild 打包后运行时调用，非手抄副本）
 
 方法覆盖：**24 / 24**
-断言总数：**1215**（PASS 1213 / FAIL 2）
+断言总数：**1215**（PASS 1215 / FAIL 0）
 
 | 方法 | 数据集 | 断言 | 参考(oracle) | 工作台 | 结果 |
 |---|---|---|---|---|---|
@@ -791,8 +791,8 @@ fixtures 目录：_hooked_demo
 | mediation | mediation | sprintf_format_args | no mismatch | ok | PASS |
 | mediation | mediation | no_r_error | no error | ok | PASS |
 | mediation | mediation | banner | === 中介效应分析 === | === 中介效应分析 === | PASS |
-| mediation | mediation | data_quality.hooked | code line: data <- rwb_read(dataFile) | MISSING (data quality check bypassed) | FAIL |
-| mediation | mediation | data_quality.no_bare_read | exactly 1 read.csv (inside rwb_read) |       2 | FAIL |
+| mediation | mediation | data_quality.hooked | code line: data <- rwb_read(dataFile) | ok | PASS |
+| mediation | mediation | data_quality.no_bare_read | exactly 1 read.csv (inside rwb_read) |       1 | PASS |
 | mediation | mediation | MED_SPEC.n |     300 |     300 | PASS |
 | mediation | mediation | MED_SPEC.vars | x,m,y | x,m,y | PASS |
 | mediation | mediation | MED_PATH.a.coef | 0.499999 |     0.5 | PASS |
@@ -1226,4 +1226,4 @@ fixtures 目录：_hooked_demo
 | logistic_regression | logit_ordinal | LOGIT.ordinal.thresholds_increasing | 阈值严格递增 | -1.5714 < 1.7222 | PASS |
 | __coverage__ | - | methods_covered |      24 |      24 | PASS |
 
-**汇总：PASS 1213 / 1215**
+**汇总：PASS 1215 / 1215**
