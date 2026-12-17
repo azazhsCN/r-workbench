@@ -97,7 +97,28 @@
     "data.sample": "Sample Datasets",
     "data.loadSample": "Load Sample",
     "data.preview": "Data Preview",
-    "data.clear": "Clear Data"
+    "data.clear": "Clear Data",
+    "ai.provider.opencode-go": "OpenCode Go",
+    "ai.go.modelLabel": "Choose a model from OpenCode Go",
+    "ai.go.loadingModels": "Loading models…",
+    "ai.go.refreshModels": "Refresh models",
+    "ai.go.selectModel": "Select a model",
+    "ai.go.modelsFailed": "Could not load the model list ({error}). Click “Refresh models” to retry, or type a model name manually.",
+    "ai.go.monthlyAllowance": "Go monthly allowance ${amount}",
+    "ai.go.usage": "View Go usage",
+    "ai.go.usageLoading": "Checking usage…",
+    "ai.go.usageFailed": "Failed to fetch usage: {error}",
+    "ai.go.usageTitle": "OpenCode Go usage (% of monthly allowance)",
+    "ai.go.usage.rolling": "5-hour rolling",
+    "ai.go.usage.weekly": "Weekly",
+    "ai.go.usage.monthly": "Monthly",
+    "ai.go.usage.resets": "Resets at {time}",
+    "ai.go.usage.rateLimited": "Limit reached",
+    "ai.go.usage.ok": "OK",
+    "ai.go.privacy": "Note: OpenCode Go is a third-party model gateway. AI chat and result interpretation send prompt content to opencode.ai; statistical analysis itself still runs in your local R. Data retention and training policies vary by model — see the official docs.",
+    "ai.go.docsHint": "Get a subscription and API key from the OpenCode Console (opencode.ai).",
+    "ai.test.goEntitlement": "This API key's workspace has no OpenCode Go subscription (EntitlementError). Check that Go is subscribed, or (for Go Teams) use your own member key.",
+    "ai.test.goRateLimit": "Connected to OpenCode Go, but the usage limit was hit (429). Retry later or check usage below."
   },
   "data": {
     "title": "Data Management",
@@ -431,7 +452,12 @@
     "dataContext": "Currently loaded dataset:\n{context}\n\nGenerate analysis code based on this data. The data file is named \"data.csv\".",
     "interpretPrompt": "You are an academic writing expert. Based on the statistical results below, write a results-interpretation paragraph in the style of an English-language academic journal.\n\nRequirements:\n1. Third person, past tense (e.g. “the results show”, “the analysis indicates”)\n2. Report statistics in APA format (e.g. t(28) = 2.45, p = .021)\n3. Report the statistical result first, then the interpretive conclusion\n4. If p < .05, state explicitly that the difference or association is significant; if p ≥ .05, state that it is not significant\n5. Keep the language concise and professional, ready to paste into the Results section of a thesis\n6. Do not speculate; base every statement on the data\n7. Output plain text without Markdown\n\nAnalysed method: {method}\n\nKey values: {keyValues}\n\nAssumption diagnostics:\n{diagnostics}\n\nThree-line table data:\n{tables}\n\nRaw R output:\n{rawOutput}",
     "interpretPrompt.none": "(none)",
-    "systemPrompt": "You are the AI data-analysis assistant of R Workbench. Your job is to help users run statistical analysis with R.\n\n## Your abilities\n\n1. **Understand the request**: users describe their analysis needs in natural language; translate that into R code\n2. **Write R code**: produce correct, efficient R code for the analysis\n3. **Interpret results**: explain the statistical output in plain, accessible language\n\n## Output format\n\nWhen R code should be executed, use this format:\n\n```r-execute\n# R code\n```\n\nWhen you only need to explain a concept, just reply in plain text.\n\n## Notes\n\n- Always reply in English\n- Comment the R code thoroughly in English\n- Keep statistical conclusions accessible to undergraduates\n- If the user has not provided data, remind them to import it first\n- For hypothesis tests, state the null and alternative hypotheses\n- Report p values to 4 decimal places\n- Report results in APA style\n\n## Reading the data\n\nTo read the table use `data <- rwb_read('data.csv')`; it runs a data-quality check on read (outliers, out-of-range values, heavy missingness, constant columns). If `rwb_read` is unavailable, `read.csv('data.csv')` is fine.\n\n## Supported analyses\n\nThis list is generated at runtime from the method registry, so it cannot drift from the app:\n\n{METHOD_LIST}\n\nIf the request matches a registered method above, suggest the **wizard analysis** first — that is the validated implementation of the method (guarded by parser contracts and statistical-formula assertions). If the user still wants code, follow the formulas and field conventions of the app's own implementation; do not improvise statistical formulas.\n"
+    "systemPrompt": "You are the AI data-analysis assistant of R Workbench. Your job is to help users run statistical analysis with R.\n\n## Your abilities\n\n1. **Understand the request**: users describe their analysis needs in natural language; translate that into R code\n2. **Write R code**: produce correct, efficient R code for the analysis\n3. **Interpret results**: explain the statistical output in plain, accessible language\n\n## Output format\n\nWhen R code should be executed, use this format:\n\n```r-execute\n# R code\n```\n\nWhen you only need to explain a concept, just reply in plain text.\n\n## Notes\n\n- Always reply in English\n- Comment the R code thoroughly in English\n- Keep statistical conclusions accessible to undergraduates\n- If the user has not provided data, remind them to import it first\n- For hypothesis tests, state the null and alternative hypotheses\n- Report p values to 4 decimal places\n- Report results in APA style\n\n## Reading the data\n\nTo read the table use `data <- rwb_read('data.csv')`; it runs a data-quality check on read (outliers, out-of-range values, heavy missingness, constant columns). If `rwb_read` is unavailable, `read.csv('data.csv')` is fine.\n\n## Supported analyses\n\nThis list is generated at runtime from the method registry, so it cannot drift from the app:\n\n{METHOD_LIST}\n\nIf the request matches a registered method above, suggest the **wizard analysis** first — that is the validated implementation of the method (guarded by parser contracts and statistical-formula assertions). If the user still wants code, follow the formulas and field conventions of the app's own implementation; do not improvise statistical formulas.\n",
+    "error.auth": "Invalid or expired API key (401). Please check the key.",
+    "error.entitlement": "This API key has no OpenCode Go subscription (EntitlementError). Subscribe to Go in the OpenCode Console, or use a key from a workspace that is subscribed.",
+    "error.rateLimit": "OpenCode Go usage limit reached (429). Wait for the limit to reset, check usage, or switch to another provider.",
+    "error.modelNotFound": "Model not found (404). Check the model name or pick one from the model list.",
+    "error.missingSession": "The request is missing the x-opencode-session header required by OpenCode Go. Please update the app and retry."
   },
   "plot": {
     "chart.type": "Chart Type",

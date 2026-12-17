@@ -4,7 +4,7 @@
 
 [![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](LICENSE)
 [![Platform](https://img.shields.io/badge/platform-Windows%20%7C%20macOS%20%7C%20Linux-lightgrey.svg)]()
-[![Version](https://img.shields.io/badge/version-v0.3.5-blue.svg)]()
+[![Version](https://img.shields.io/badge/version-v0.3.6-blue.svg)]()
 [![Languages](https://img.shields.io/badge/languages-中文%20%7C%20English-brightgreen.svg)]()
 
 [中文](README.md) | **English**
@@ -108,7 +108,7 @@ No subscription, no per-use billing, no feature gating. Read all the source, mod
 - Describe your analysis needs in natural language — no need to remember statistical terminology or menu paths
 - The AI generates R code and explains it line by line
 - Run with one click and get a three-line table + chart + AI interpretation
-- Works with OpenAI / DeepSeek / Qwen and other compatible endpoints, including local models (Ollama / LM Studio)
+- Works with OpenAI / DeepSeek / Qwen / Moonshot (Kimi) / **OpenCode Go** and other compatible endpoints, including local models (Ollama / LM Studio)
 
 ### 📊 Wizard Analysis
 - 24 common statistical methods:
@@ -204,6 +204,7 @@ No subscription, no per-use billing, no feature gating. Read all the source, mod
    - [OpenAI](https://platform.openai.com/api-keys)
    - [DeepSeek](https://platform.deepseek.com/)
    - [Qwen](https://dashscope.console.aliyun.com/)
+   - [OpenCode Go](https://opencode.ai/zh/docs/console/go/) (subscription model gateway, from $10/month)
 
 ### Install & Run
 
@@ -230,6 +231,32 @@ npm run build:win
 1. After launching, configure your AI API Key in the "Settings" page
 2. Return to Home and click "Sample Data" to try it out
 3. Use "Wizard Analysis" or "AI Chat" to complete your analysis
+
+### Using an OpenCode Go subscription
+
+R Workbench supports [OpenCode Go](https://opencode.ai/zh/docs/console/go/) (Go / Go Plus / Go Teams).
+
+1. Subscribe to Go in the OpenCode Console and create an API key (`oc_sk_...`; Go Teams members use their personal key)
+2. Open "Settings → AI provider", choose **OpenCode Go**, and paste the API key
+3. **The model dropdown is populated live from Go's `/v1/models`** (currently 30 chat models; the catalog changes over time).
+   Pick a model (e.g. `deepseek-v4.1-flash`), click "Save settings" and then "Test connection"
+4. Click "View Go usage" to see the 5-hour rolling / weekly / monthly usage and reset times
+
+![OpenCode Go settings](docs/screenshots/opencode-go.png)
+
+> Captured on **v0.3.6**: the model dropdown (from `/v1/models`), a successful connection test, and Go usage.
+
+Implementation notes:
+
+- Go's Chat Completions endpoint is `https://opencode.ai/inference/go/openai/v1` and **requires the
+  `x-opencode-session` header on every request** (R Workbench generates it and keeps it stable within a conversation)
+- Requests identify themselves with `User-Agent: R-Workbench/<version>`
+- A key without a Go subscription gets a clear message (403 `EntitlementError`), distinct from "invalid key" (401)
+- ⚠️ OpenCode Go is a **third-party model gateway** (opencode.ai): AI chat and result interpretation send prompt
+  content to that gateway; **statistical analysis itself still runs in your local R**. Data retention and training
+  policies vary by model — see the [OpenCode docs](https://opencode.ai/zh/docs/console/go/).
+  R Workbench is not on OpenCode's "validated clients" list, so compatibility is not guaranteed; you can switch
+  back to another provider at any time.
 
 ## Project Structure
 

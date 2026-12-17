@@ -4,7 +4,7 @@
 
 [![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](LICENSE)
 [![Platform](https://img.shields.io/badge/platform-Windows%20%7C%20macOS%20%7C%20Linux-lightgrey.svg)]()
-[![Version](https://img.shields.io/badge/version-v0.3.5-blue.svg)]()
+[![Version](https://img.shields.io/badge/version-v0.3.6-blue.svg)]()
 [![Languages](https://img.shields.io/badge/languages-中文%20%7C%20English-brightgreen.svg)]()
 
 **中文** | [English](README.en.md)
@@ -105,7 +105,7 @@ R Workbench 是一款面向统计学初学者与研究者的 **AI 驱动数据�
 - 用自然语言描述分析需求，无需记忆统计术语或菜单路径
 - AI 自动生成 R 代码并逐行解释
 - 一键执行，直接得到三线表 + 图表 + AI 解读
-- 支持 OpenAI / DeepSeek / 通义千问等兼容接口，也可接本地模型（Ollama / LM Studio）
+- 支持 OpenAI / DeepSeek / 通义千问 / Moonshot (Kimi) / **OpenCode Go** 等兼容接口，也可接本地模型（Ollama / LM Studio）
 
 ### 📊 向导式分析
 - 24 种常用统计分析方法：
@@ -198,6 +198,7 @@ R Workbench 是一款面向统计学初学者与研究者的 **AI 驱动数据�
    - [OpenAI](https://platform.openai.com/api-keys)
    - [DeepSeek](https://platform.deepseek.com/)
    - [通义千问](https://dashscope.console.aliyun.com/)
+   - [OpenCode Go](https://opencode.ai/zh/docs/console/go/)（$10/月起的订阅制模型网关）
 
 ### 安装运行
 
@@ -224,6 +225,31 @@ npm run build:win
 1. 启动后进入「设置」页面配置 AI API Key
 2. 回到首页，点击「示例数据」快速体验
 3. 使用「向导式分析」或「AI 对话」完成分析
+
+### 使用 OpenCode Go 订阅
+
+R Workbench 支持 [OpenCode Go](https://opencode.ai/zh/docs/console/go/)（Go / Go Plus / Go Teams 订阅）。
+
+1. 在 OpenCode Console 订阅 Go 并创建 API Key（`oc_sk_...`；Go Teams 成员用个人 Key）
+2. 打开「设置 → AI 服务配置」，选择 **OpenCode Go**，粘贴 API Key
+3. **模型下拉列表会自动从 Go 的 `/v1/models` 拉取**（当前 30 个 chat 模型，会随官方更新变化）；
+   选择模型（如 `deepseek-v4.1-flash`）后点「保存设置」→「验证连接」
+4. 点「查看 Go 用量」可看 5 小时滚动 / 每周 / 每月三档用量与重置时间
+
+![OpenCode Go 设置页](docs/screenshots/opencode-go.png)
+
+> 截图实拍于 **v0.3.6**：模型下拉（来自 `/v1/models`）、验证连接成功、Go 用量三档。
+
+实现说明：
+
+- OpenCode Go 的 Chat Completions 地址为 `https://opencode.ai/inference/go/openai/v1`，
+  且**要求每个请求带 `x-opencode-session` 会话头**（R Workbench 自动生成并在同一对话内保持稳定）
+- 请求的 `User-Agent` 标识为 `R-Workbench/<版本号>`
+- 没有 Go 订阅的 Key 会得到明确提示（403 `EntitlementError`），与「Key 无效（401）」区分开
+- ⚠️ OpenCode Go 是**第三方模型网关**（opencode.ai）：AI 对话与结果解读会把提示内容发送到该网关；
+  **统计分析本身仍在本地 R 执行**。各模型的数据留存/训练政策不同，详见
+  [OpenCode 官方文档](https://opencode.ai/zh/docs/console/go/)。
+  R Workbench 不在 OpenCode 官方「已验证客户端」名单内，兼容性不保证；如遇服务侧限制可随时切回其他服务商。
 
 ## 项目结构
 

@@ -6,6 +6,7 @@
 
 import i18n from '../i18n'
 import { METHODS } from '../data/methodRegistry'
+import { generateGoSessionId, isOpenCodeGo } from './opencodeGo'
 
 /**
  * 从方法注册表自动生成"支持的分析方法"清单（v0.3.5 / I-7）。
@@ -75,17 +76,107 @@ function dataContextMessage(dataContext: string): string {
   return tr('ai.dataContext', { context: dataContext })
 }
 
+/**
+ * 构建 AI 请求头（v0.3.6）。
+ *
+ * ⚠️ 所有 AI HTTP 请求（chat / chatStream / verifyConnection）**必须**走这里。
+ *
+ * 为什么集中：OpenCode Go 要求每个请求带 `x-opencode-session`（实测不带 → HTTP 400
+ * `MissingSessionID`）。如果每个请求点各自拼 header，迟早漏一处 —— 这正是 v0.3.3
+ * 「数据质量检查只接了 1/22 个方法」的教训。所以 header 构造只允许有一个出口。
+ *
+ * 该头只发给 Go：其他服务商不需要，也可能因未知自定义头被网关拒绝。
+ */
+export function buildAiHeaders(
+  provider: string,
+  apiKey: string,
+  sessionId: string
+): Record<string, string> {
+  const headers: Record<string, string> = {
+    'Content-Type': 'application/json',
+    Authorization: `Bearer ${apiKey}`
+  }
+  if (isOpenCodeGo(provider)) {
+    headers['x-opencode-session'] = sessionId
+  }
+  return headers
+}
+
+/** 归类后的 AI HTTP 错误（v0.3.6） */
+export type AiErrorKind =
+  | 'auth'
+  | 'entitlement'
+  | 'rateLimit'
+  | 'modelNotFound'
+  | 'missingSession'
+  | 'generic'
+
+/**
+ * 把 HTTP 错误响应归类（v0.3.6）。
+ *
+ * OpenCode Go 的错误体形如：
+ *   401 → {"type":"error","error":{"type":"AuthError","message":"Unauthorized"}}
+ *   403 → {"type":"error","error":{"type":"EntitlementError","message":"OpenCode Go subscription required."}}
+ *   400 → {"type":"error","error":{"type":"MissingSessionID","message":"..."}}
+ *   429 → 触发 5 小时 / 每周 / 每月用量限额
+ *
+ * 403 / EntitlementError 必须与 401 区分：一个是没有订阅，一个是 Key 无效——
+ * 用户要做的事完全不同（去订阅 vs 换 Key）。
+ */
+export function classifyAiHttpError(
+  status: number,
+  bodyText: string
+): { kind: AiErrorKind; detail: string } {
+  let type = ''
+  let detail = ''
+  try {
+    const json = JSON.parse(bodyText) as {
+      error?: { type?: unknown; message?: unknown }
+      message?: unknown
+    }
+    type = typeof json?.error?.type === 'string' ? json.error.type : ''
+    detail =
+      (typeof json?.error?.message === 'string' && json.error.message) ||
+      (typeof json?.message === 'string' && json.message) ||
+      ''
+  } catch {
+    // 非 JSON 响应：detail 留空，由调用方展示原文片段
+  }
+  if (status === 401) return { kind: 'auth', detail }
+  if (status === 403 && type === 'EntitlementError') return { kind: 'entitlement', detail }
+  if (status === 429) return { kind: 'rateLimit', detail }
+  if (status === 404) return { kind: 'modelNotFound', detail }
+  if (status === 400 && type === 'MissingSessionID') return { kind: 'missingSession', detail }
+  return { kind: 'generic', detail }
+}
+
+/** 把归类后的错误翻译成当前语言的用户可读文案 */
+function errorKindMessage(kind: AiErrorKind, status: number): string {
+  switch (kind) {
+    case 'auth':
+      return tr('ai.error.auth')
+    case 'entitlement':
+      return tr('ai.error.entitlement')
+    case 'rateLimit':
+      return tr('ai.error.rateLimit')
+    case 'modelNotFound':
+      return tr('ai.error.modelNotFound')
+    case 'missingSession':
+      return tr('ai.error.missingSession')
+    default:
+      return tr('ai.error.apiFailed', { status })
+  }
+}
+
 /** 把响应体里的服务商错误消息解析出来（流式与非流式共用） */
 async function parseErrorBody(response: Response): Promise<string> {
   const fallback = tr('ai.error.apiFailed', { status: response.status })
   const body = await response.text().catch(() => '')
   if (!body) return fallback
-  try {
-    const json = JSON.parse(body) as { error?: { message?: string }; message?: string }
-    return json.error?.message || json.message || fallback
-  } catch {
-    return body.length > 300 ? `${fallback} — ${body.slice(0, 300)}` : `${fallback} — ${body}`
-  }
+  const { kind, detail } = classifyAiHttpError(response.status, body)
+  if (kind !== 'generic') return errorKindMessage(kind, response.status)
+  if (detail) return detail
+  return body.length > 300 ? `${fallback} — ${body.slice(0, 300)}` : `${fallback} — ${body}`
 }
 
 interface RequestSignal {
@@ -125,8 +216,36 @@ function createRequestSignal(external?: AbortSignal): RequestSignal {
   }
 }
 
+/** `verifyConnection` 的结果（设置页据此映射为提示文案） */
+export interface VerifyConnectionResult {
+  status: 'ok' | 'rateLimited' | 'fail'
+  kind?: AiErrorKind | 'responseAbnormal' | 'network'
+  httpStatus?: number
+  detail?: string
+}
+
 export class AIService {
   private config: AIConfig | null = null
+
+  /**
+   * OpenCode Go 会话 ID（v0.3.6）。
+   *
+   * 同一段对话内恒定（Go 要求稳定，才能路由到同一处并复用 prompt cache）；
+   * 一次应用运行 = 一段对话 → 在实例创建时生成。调用 `startNewConversation()`
+   * 可显式换新（将来做「新对话」时用）。
+   */
+  private sessionId: string = generateGoSessionId()
+
+  /** 当前会话 ID（供测试与调试） */
+  getSessionId(): string {
+    return this.sessionId
+  }
+
+  /** 开始新对话：换一个新的 Go 会话 ID（下一次请求生效） */
+  startNewConversation(): string {
+    this.sessionId = generateGoSessionId()
+    return this.sessionId
+  }
 
   /** 加载配置 — 优先从主进程安全存储读取，回退到 localStorage */
   async loadConfig(): Promise<AIConfig | null> {
@@ -217,10 +336,7 @@ export class AIService {
     try {
       const response = await fetch(`${config.baseUrl}/chat/completions`, {
         method: 'POST',
-        headers: {
-          'Content-Type': 'application/json',
-          Authorization: `Bearer ${config.apiKey}`
-        },
+        headers: buildAiHeaders(config.provider, config.apiKey, this.sessionId),
         body: JSON.stringify({
           model: config.model,
           messages: fullMessages,
@@ -261,6 +377,52 @@ export class AIService {
     }
   }
 
+  /**
+   * 验证连接（v0.3.6 从 SettingsPage 收拢进来）。
+   *
+   * 为什么搬进 aiService：SettingsPage 原来是自己 `fetch` 的，**不带** Go 的
+   * `x-opencode-session`，于是 OpenCode Go 的「验证连接」会直接 400。
+   * 收拢后所有 AI HTTP 走同一个 header 构造出口（`buildAiHeaders`），
+   * 结构测试还会守住「除 aiService 外不出现 /chat/completions」。
+   */
+  async verifyConnection(input: {
+    provider: string
+    apiKey: string
+    baseUrl: string
+    model: string
+  }): Promise<VerifyConnectionResult> {
+    try {
+      const response = await fetch(`${input.baseUrl}/chat/completions`, {
+        method: 'POST',
+        headers: buildAiHeaders(input.provider, input.apiKey, this.sessionId),
+        body: JSON.stringify({
+          model: input.model,
+          messages: [{ role: 'user', content: 'Hi' }],
+          max_tokens: 5
+        })
+      })
+
+      if (response.ok) {
+        const data = await response.json().catch(() => null)
+        if (data?.choices && data.choices.length > 0) return { status: 'ok' }
+        return { status: 'fail', kind: 'responseAbnormal' }
+      }
+
+      const body = await response.text().catch(() => '')
+      const { kind, detail } = classifyAiHttpError(response.status, body)
+      if (response.status === 429) {
+        return { status: 'rateLimited', kind, httpStatus: 429, detail }
+      }
+      return { status: 'fail', kind, httpStatus: response.status, detail }
+    } catch (error: unknown) {
+      return {
+        status: 'fail',
+        kind: 'network',
+        detail: (error as { message?: string })?.message || ''
+      }
+    }
+  }
+
   /** 流式对话请求 */
   async *chatStream(
     messages: ChatMsg[],
@@ -290,10 +452,7 @@ export class AIService {
     try {
       const response = await fetch(`${config.baseUrl}/chat/completions`, {
         method: 'POST',
-        headers: {
-          'Content-Type': 'application/json',
-          Authorization: `Bearer ${config.apiKey}`
-        },
+        headers: buildAiHeaders(config.provider, config.apiKey, this.sessionId),
         body: JSON.stringify({
           model: config.model,
           messages: fullMessages,

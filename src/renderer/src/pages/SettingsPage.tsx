@@ -1,8 +1,17 @@
-import { useState, useEffect } from 'react'
+import { useState, useEffect, useCallback } from 'react'
 import { useTranslation } from 'react-i18next'
 import { useAI } from '../contexts/AIContext'
 import { useR } from '../contexts/RContext'
 import { setLanguage, type AppLanguage } from '../i18n'
+import {
+  OPENCODE_GO_PROVIDER,
+  OPENCODE_GO_BASE_URL,
+  OPENCODE_GO_FALLBACK_MODELS,
+  fetchGoModels,
+  fetchGoUsage,
+  type GoModel,
+  type GoUsage
+} from '../services/opencodeGo'
 
 interface AppSettings {
   aiProvider: string
@@ -33,7 +42,18 @@ interface AppSettings {
  * 因为各家模型迭代快，硬编码枚举反而会挡住新模型。
  * 数组 `models` 用于下方「常用模型」的快捷填充按钮。
  */
-const PROVIDERS = [
+interface ProviderPreset {
+  id: string
+  name: string
+  nameKey?: string
+  baseUrl: string
+  placeholder: string
+  models: string[]
+  /** OpenCode Go：模型目录动态拉取 + 用量面板 + 必须带会话头（v0.3.6） */
+  isOpenCodeGo?: boolean
+}
+
+const PROVIDERS: ProviderPreset[] = [
   {
     id: 'openai',
     name: 'OpenAI',
@@ -64,6 +84,18 @@ const PROVIDERS = [
     models: ['kimi-k3.1-pro', 'kimi-k3.1-pro-highspeed', 'kimi-k2.7-code']
   },
   {
+    // v0.3.6：OpenCode Go 订阅（Go / Go Plus / Go Teams）
+    // 它是 OpenAI 兼容接口，但**要求 x-opencode-session 头**（缺了 400 MissingSessionID），
+    // 所以必须走 aiService.buildAiHeaders 这个统一出口，不是普通「自定义」服务商。
+    id: OPENCODE_GO_PROVIDER,
+    name: 'OpenCode Go',
+    nameKey: 'settings.ai.provider.opencode-go',
+    baseUrl: OPENCODE_GO_BASE_URL,
+    placeholder: 'deepseek-v4.1-flash / kimi-k3 / gpt-6-luna ...',
+    models: OPENCODE_GO_FALLBACK_MODELS,
+    isOpenCodeGo: true
+  },
+  {
     id: 'custom',
     name: '自定义',
     nameKey: 'settings.ai.provider.custom',
@@ -84,9 +116,16 @@ const DEFAULT_SETTINGS: AppSettings = {
 
 type VerifyStatus = 'idle' | 'testing' | 'success' | 'fail'
 
+/** OpenCode Go 用量重置时间：ISO → 本地时间（解析失败则原样显示） */
+function formatGoReset(iso: string): string {
+  const d = new Date(iso)
+  if (Number.isNaN(d.getTime())) return iso
+  return d.toLocaleString()
+}
+
 export default function SettingsPage() {
   const { t } = useTranslation()
-  const { refreshConfig } = useAI()
+  const { refreshConfig, service: ai } = useAI()
   const { status: rStatus, detecting: rDetecting, error: rError, detect: rDetect } = useR()
   const [settings, setSettings] = useState<AppSettings>(DEFAULT_SETTINGS)
   const [saved, setSaved] = useState(false)
@@ -96,6 +135,47 @@ export default function SettingsPage() {
   // 验证状态
   const [verifyStatus, setVerifyStatus] = useState<VerifyStatus>('idle')
   const [verifyMsg, setVerifyMsg] = useState('')
+
+  // OpenCode Go：模型目录（动态拉取）与用量（v0.3.6）
+  const [goModels, setGoModels] = useState<GoModel[]>([])
+  const [goModelsLoading, setGoModelsLoading] = useState(false)
+  const [goModelsError, setGoModelsError] = useState('')
+  const [goUsage, setGoUsage] = useState<GoUsage | null>(null)
+  const [goUsageLoading, setGoUsageLoading] = useState(false)
+  const [goUsageError, setGoUsageError] = useState('')
+
+  /** 拉取 OpenCode Go 模型目录（Key 可选；失败只提示，不阻断手动填写模型名） */
+  const loadGoModels = useCallback(async (apiKey?: string) => {
+    setGoModelsLoading(true)
+    setGoModelsError('')
+    try {
+      const models = await fetchGoModels(apiKey || undefined)
+      setGoModels(models)
+    } catch (e) {
+      setGoModels([])
+      setGoModelsError((e as { message?: string })?.message || 'error')
+    } finally {
+      setGoModelsLoading(false)
+    }
+  }, [])
+
+  /** 查询 OpenCode Go 用量（5 小时滚动 / 每周 / 每月） */
+  const handleGoUsage = async () => {
+    if (!settings.aiApiKey) {
+      setGoUsageError(t('settings.ai.test.fillFirst'))
+      return
+    }
+    setGoUsageLoading(true)
+    setGoUsageError('')
+    try {
+      setGoUsage(await fetchGoUsage(settings.aiApiKey))
+    } catch (e) {
+      setGoUsage(null)
+      setGoUsageError((e as { message?: string })?.message || 'error')
+    } finally {
+      setGoUsageLoading(false)
+    }
+  }
 
   // 语言选项
   const languageOptions: { value: AppLanguage | 'system'; labelKey: string }[] = [
@@ -119,6 +199,11 @@ export default function SettingsPage() {
       if (cancelled) return
       setSettings(stored)
 
+      // 恢复的配置是 OpenCode Go → 自动拉取模型目录（目录公开，不需等 Key）
+      if (stored.aiProvider === OPENCODE_GO_PROVIDER) {
+        void loadGoModels()
+      }
+
       // handleSave 不会把 API Key 写进 localStorage（只进 safeStorage），
       // 因此这里必须主动读回来：否则每次重启后「验证连接」都必定失败，
       // 提示"请先填写完整的 API Key"，即使 key 已安全保存。
@@ -138,7 +223,7 @@ export default function SettingsPage() {
     return () => {
       cancelled = true
     }
-  }, [])
+  }, [loadGoModels])
 
   const handleSave = async () => {
     // S1: 不将 aiApiKey 写入 localStorage，避免明文残留
@@ -173,6 +258,16 @@ export default function SettingsPage() {
     setVerifyMsg('')
     setKeyLoaded(false)
 
+    // OpenCode Go：重置用量显示，并拉取模型目录（目录公开，不需要 Key）
+    setGoUsage(null)
+    setGoUsageError('')
+    if (providerId === OPENCODE_GO_PROVIDER) {
+      void loadGoModels()
+    } else {
+      setGoModels([])
+      setGoModelsError('')
+    }
+
     // 换服务商后重新载入该服务商自己的 Key（不同服务商的 Key 不通用）
     if (window.api?.config) {
       try {
@@ -187,7 +282,7 @@ export default function SettingsPage() {
     }
   }
 
-  /** 验证 AI 连接是否可用 */
+  /** 验证 AI 连接是否可用（v0.3.6：走 aiService，统一带 OpenCode Go 的会话头） */
   const handleVerify = async () => {
     if (!settings.aiApiKey || !settings.aiBaseUrl || !settings.aiModel) {
       setVerifyStatus('fail')
@@ -198,49 +293,54 @@ export default function SettingsPage() {
     setVerifyStatus('testing')
     setVerifyMsg(t('settings.ai.testing'))
 
-    try {
-      const response = await fetch(`${settings.aiBaseUrl}/chat/completions`, {
-        method: 'POST',
-        headers: {
-          'Content-Type': 'application/json',
-          Authorization: `Bearer ${settings.aiApiKey}`
-        },
-        body: JSON.stringify({
-          model: settings.aiModel,
-          messages: [{ role: 'user', content: 'Hi' }],
-          max_tokens: 5
-        })
-      })
+    const res = await ai.verifyConnection({
+      provider: settings.aiProvider,
+      apiKey: settings.aiApiKey,
+      baseUrl: settings.aiBaseUrl,
+      model: settings.aiModel
+    })
 
-      if (response.ok) {
-        const data = await response.json()
-        if (data.choices && data.choices.length > 0) {
-          setVerifyStatus('success')
-          setVerifyMsg(t('settings.ai.test.modelOk', { model: settings.aiModel }))
-        } else {
-          setVerifyStatus('fail')
-          setVerifyMsg(t('settings.ai.test.responseAbnormal'))
-        }
-      } else {
-        const errBody = await response.text().catch(() => '')
-        let errMsg = `${t('settings.ai.test.genericFail')} (${response.status})`
-        try {
-          const errJson = JSON.parse(errBody)
-          errMsg = `❌ ${errJson.error?.message || errMsg}`
-        } catch {
-          // use default
-        }
-        if (response.status === 401) errMsg = `❌ ${t('settings.ai.test.keyInvalid')}`
-        if (response.status === 404) errMsg = `❌ ${t('settings.ai.test.modelNotFound')}`
-        if (response.status === 429) errMsg = `⚠️ ${t('settings.ai.test.rateLimit')}`
+    if (res.status === 'ok') {
+      setVerifyStatus('success')
+      setVerifyMsg(t('settings.ai.test.modelOk', { model: settings.aiModel }))
+      return
+    }
+    if (res.status === 'rateLimited') {
+      // 429 说明 Key / 模型是通的，只是额度用完了 —— 判为"连接成功但被限额"
+      setVerifyStatus('success')
+      setVerifyMsg(
+        `⚠️ ${t(
+          settings.aiProvider === OPENCODE_GO_PROVIDER
+            ? 'settings.ai.test.goRateLimit'
+            : 'settings.ai.test.rateLimit'
+        )}`
+      )
+      return
+    }
 
-        setVerifyStatus(response.status === 429 ? 'success' : 'fail')
-        setVerifyMsg(errMsg)
-      }
-    } catch (err: unknown) {
-      const e = err as { message?: string }
-      setVerifyStatus('fail')
-      setVerifyMsg(`❌ ${t('settings.ai.test.networkError')}${e.message || t('settings.ai.test.checkNetwork')}`)
+    setVerifyStatus('fail')
+    switch (res.kind) {
+      case 'auth':
+        setVerifyMsg(`❌ ${t('settings.ai.test.keyInvalid')}`)
+        break
+      case 'entitlement':
+        setVerifyMsg(`❌ ${t('settings.ai.test.goEntitlement')}`)
+        break
+      case 'modelNotFound':
+        setVerifyMsg(`❌ ${t('settings.ai.test.modelNotFound')}`)
+        break
+      case 'responseAbnormal':
+        setVerifyMsg(`⚠️ ${t('settings.ai.test.responseAbnormal')}`)
+        break
+      case 'network':
+        setVerifyMsg(
+          `❌ ${t('settings.ai.test.networkError')}${res.detail || t('settings.ai.test.checkNetwork')}`
+        )
+        break
+      default:
+        setVerifyMsg(
+          `❌ ${res.detail || `${t('settings.ai.test.genericFail')} (${res.httpStatus ?? '?'})`}`
+        )
     }
   }
 
@@ -279,7 +379,7 @@ export default function SettingsPage() {
           <div className="settings-section-title">🤖 {t('settings.section.ai')}</div>
 
           {/* 服务商选择 */}
-          <div style={{ display: 'flex', gap: 8, marginBottom: 20 }}>
+          <div style={{ display: 'flex', gap: 8, marginBottom: 20, flexWrap: 'wrap' }}>
             {PROVIDERS.map((p) => (
               <button
                 key={p.id}
@@ -340,6 +440,61 @@ export default function SettingsPage() {
             <div className="settings-desc" style={{ marginBottom: 6 }}>
               {t('settings.ai.model.desc')}
             </div>
+
+            {/* OpenCode Go：模型目录来自 /v1/models（动态，不写死；下拉 + 下方仍可手填） */}
+            {settings.aiProvider === OPENCODE_GO_PROVIDER && (
+              <div style={{ marginBottom: 10 }}>
+                <div
+                  style={{
+                    display: 'flex',
+                    alignItems: 'center',
+                    gap: 8,
+                    marginBottom: 6,
+                    fontSize: 12,
+                    color: 'var(--text-tertiary)'
+                  }}
+                >
+                  <span>{t('settings.ai.go.modelLabel')}</span>
+                  <button
+                    type="button"
+                    className="btn btn-ghost btn-sm"
+                    onClick={() => void loadGoModels(settings.aiApiKey)}
+                    disabled={goModelsLoading}
+                    style={{ fontSize: 12, padding: '2px 8px' }}
+                  >
+                    {goModelsLoading
+                      ? t('settings.ai.go.loadingModels')
+                      : `🔄 ${t('settings.ai.go.refreshModels')}`}
+                  </button>
+                </div>
+                <select
+                  aria-label={t('settings.ai.go.modelLabel')}
+                  style={{ width: '100%' }}
+                  value={goModels.some((m) => m.id === settings.aiModel) ? settings.aiModel : ''}
+                  onChange={(e) => {
+                    setSettings((prev) => ({ ...prev, aiModel: e.target.value }))
+                    setVerifyStatus('idle')
+                  }}
+                  disabled={goModelsLoading || goModels.length === 0}
+                >
+                  <option value="">{t('settings.ai.go.selectModel')}</option>
+                  {goModels.map((m) => (
+                    <option key={m.id} value={m.id}>
+                      {m.name} — {m.id}
+                      {typeof m.monthlyAllowanceGo === 'number'
+                        ? ` · ${t('settings.ai.go.monthlyAllowance', { amount: m.monthlyAllowanceGo })}`
+                        : ''}
+                    </option>
+                  ))}
+                </select>
+                {goModelsError && (
+                  <div style={{ fontSize: 12, color: 'var(--warning)', marginTop: 6 }}>
+                    {t('settings.ai.go.modelsFailed', { error: goModelsError })}
+                  </div>
+                )}
+              </div>
+            )}
+
             <input
               style={{ width: '100%' }}
               placeholder={currentProvider?.placeholder || t('settings.ai.model.placeholder')}
@@ -398,6 +553,114 @@ export default function SettingsPage() {
               </span>
             )}
           </div>
+          {/* OpenCode Go 用量（5 小时滚动 / 每周 / 每月；官方 /v1/usage） */}
+          {settings.aiProvider === OPENCODE_GO_PROVIDER && (
+            <div
+              style={{
+                marginTop: 18,
+                paddingTop: 14,
+                borderTop: '1px dashed var(--border, #e5e7eb)'
+              }}
+            >
+              <div style={{ display: 'flex', alignItems: 'center', gap: 10, flexWrap: 'wrap' }}>
+                <button
+                  type="button"
+                  className="btn btn-secondary btn-sm"
+                  onClick={() => void handleGoUsage()}
+                  disabled={goUsageLoading || !settings.aiApiKey}
+                >
+                  {goUsageLoading
+                    ? `⏳ ${t('settings.ai.go.usageLoading')}`
+                    : `📊 ${t('settings.ai.go.usage')}`}
+                </button>
+                <span style={{ fontSize: 12, color: 'var(--text-tertiary)' }}>
+                  {t('settings.ai.go.docsHint')}
+                </span>
+              </div>
+              {goUsageError && (
+                <div style={{ fontSize: 12, color: 'var(--error)', marginTop: 6 }}>
+                  {t('settings.ai.go.usageFailed', { error: goUsageError })}
+                </div>
+              )}
+              {goUsage && (
+                <div style={{ marginTop: 10 }}>
+                  <div style={{ fontSize: 12, color: 'var(--text-secondary)', marginBottom: 6 }}>
+                    {t('settings.ai.go.usageTitle')}
+                  </div>
+                  {(['rolling', 'weekly', 'monthly'] as const).map((k) => {
+                    const meter = goUsage[k]
+                    const limited = meter.status !== 'ok'
+                    return (
+                      <div
+                        key={k}
+                        style={{
+                          display: 'flex',
+                          alignItems: 'center',
+                          gap: 8,
+                          fontSize: 12,
+                          marginBottom: 5
+                        }}
+                      >
+                        <span style={{ width: 96, color: 'var(--text-secondary)', flexShrink: 0 }}>
+                          {t(`settings.ai.go.usage.${k}`)}
+                        </span>
+                        <span
+                          style={{
+                            flex: 1,
+                            height: 6,
+                            background: 'var(--bg-tertiary)',
+                            borderRadius: 3,
+                            overflow: 'hidden',
+                            minWidth: 80
+                          }}
+                        >
+                          <span
+                            style={{
+                              display: 'block',
+                              width: `${meter.percent}%`,
+                              height: '100%',
+                              background: limited ? 'var(--error)' : 'var(--primary)'
+                            }}
+                          />
+                        </span>
+                        <span
+                          style={{
+                            width: 110,
+                            textAlign: 'right',
+                            color: limited ? 'var(--error)' : 'var(--text-secondary)',
+                            flexShrink: 0
+                          }}
+                        >
+                          {meter.percent}%{limited ? ` · ${t('settings.ai.go.usage.rateLimited')}` : ''}
+                        </span>
+                        {meter.resetsAt && (
+                          <span
+                            style={{
+                              minWidth: 150,
+                              color: 'var(--text-tertiary)',
+                              flexShrink: 0
+                            }}
+                          >
+                            {t('settings.ai.go.usage.resets', { time: formatGoReset(meter.resetsAt) })}
+                          </span>
+                        )}
+                      </div>
+                    )
+                  })}
+                </div>
+              )}
+              <div
+                style={{
+                  fontSize: 12,
+                  color: 'var(--text-tertiary)',
+                  marginTop: 8,
+                  lineHeight: 1.6
+                }}
+              >
+                {t('settings.ai.go.privacy')}
+              </div>
+            </div>
+          )}
         </div>
 
         {/* ── R 环境 ── */}

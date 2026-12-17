@@ -348,6 +348,11 @@ function createWindow(): void {
 
 if (gotSingleInstanceLock) {
   app.whenReady().then(() => {
+    // v0.3.6：向 AI 服务商标识自身。
+    // OpenCode Go 要求客户端用自己的 User-Agent（如 my-coding-agent/1.0），
+    // 而不是通用的 SDK / HTTP 库名。全局设置后 renderer 的 fetch 也会带上它。
+    app.userAgentFallback = `R-Workbench/${app.getVersion()}`
+
     // 默认拒绝一切权限请求（摄像头/麦克风/通知/地理位置/串口……本应用都不需要）。
     // 例外：渲染进程用 `navigator.clipboard.writeText()` 实现“复制结果”按钮，Chromium 会向
     // 主进程查询 **clipboard-sanitized-write** 权限。实测（Electron 33.4.11）：

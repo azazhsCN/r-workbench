@@ -2,6 +2,59 @@
 
 本项目遵循 [语义化版本](https://semver.org/lang/zh-CN/)。
 
+## [0.3.6] — 2026-12-17
+
+> **新功能：OpenCode Go 订阅兼容。** 订阅 Go 后可直接在 R Workbench 里用 Go 的模型跑 AI 对话与结果解读。
+> 已用真实 Go Key + `deepseek-v4.1-flash` 在 Electron 界面里实测通过（验证连接、用量、真实对话）。
+
+### 🆕 OpenCode Go 订阅兼容
+
+在「设置 → AI 服务配置」新增 **OpenCode Go** 服务商（Go / Go Plus / Go Teams）。
+
+- **正确的端点**：Chat Completions 为 `https://opencode.ai/inference/go/openai/v1`
+  （必须是 `/inference/go`，不是按量付费的 `/inference`）
+- **必需的会话头**：OpenCode Go 要求每个请求带 `x-opencode-session: ses_...`
+  （实测缺了会 HTTP 400 `MissingSessionID`）。同一对话内稳定（用于路由与 prompt cache），
+  仅对 Go 发送；其他服务商不受影响
+- **动态模型目录**：设置页从 `GET /v1/models` 拉取模型（当前 37 个 → 过滤为 30 个 chat 模型），
+  下拉选择 + 手动输入兜底；不写死白名单（官方明确模型会增减）
+- **用量面板**：`GET /v1/usage` → 5 小时滚动 / 每周 / 每月三档百分比、状态与重置时间（本地时区）
+- **错误区分**：401 无效 Key；**403 `EntitlementError` → 「该 Key 没有 OpenCode Go 订阅」**；
+  429 → 用量限额（验证连接判为「已连通但被限额」而非失败）；404 模型不存在
+- **User-Agent**：请求标识为 `R-Workbench/<版本号>`（官方要求客户端用自己的 UA，而非通用 SDK 名）
+- 统一请求出口：`buildAiHeaders()` 是唯一的 header 构造处；`设置页的验证连接` 也收拢进
+  `aiService.verifyConnection()`（原本自己 fetch，不会带 Go 的会话头）
+
+**实测（2026-12-17，真实 Go Key）**：
+- 模型下拉 30 个 chat 模型，含 `deepseek-v4.1-flash`（DeepSeek V4.1 Flash 1214 · Go 月额度 $100）
+- 「验证连接」→ `✅ 连接成功！模型 deepseek-v4.1-flash 可用`
+- 用量面板：rolling / weekly / monthly 三档与重置时间正常显示
+- AI 对话真实返回（streaming）
+
+### 文档与验证
+
+- 重新生成 `scripts/validate/VALIDATION_RESULTS.md`：此前提交版是 v0.3.5 注入实验遗留的
+  `PASS 1213 / FAIL 2`（`fixtures 目录 _hooked_demo`）；当前代码实测 **1215 断言全 PASS**
+- README / README.en 新增「使用 OpenCode Go 订阅」章节（步骤、实现说明、隐私与第三方网关提示）
+
+### 质量
+
+| 检查项 | v0.3.5 | v0.3.6 |
+|---|---|---|
+| typecheck:node / web | 0 / 0 错误 | 0 / 0 错误 |
+| lint | 0 error / 0 warning | 0 error / 0 warning |
+| 单元测试 | 534（22 文件） | **554**（23 文件，新增 OpenCode Go 20 条） |
+| 统计验证 | 1215 断言 | 1215 断言（无统计代码改动） |
+| 失败能力 | 14 处注入 | 14 处注入；另证：去掉会话头 → 4 条 OpenCode Go 测试变红 |
+
+### 已知局限
+
+- 未覆盖 Go Teams 多成员 / 服务账号 Key 的真实场景（只用个人 Key 实测）
+- 用量面板需手动点「查看 Go 用量」刷新；未做 429 后自动重试或自动切换服务商
+- 未在真实 403（无订阅）与 429（限额）场景下用真实账号实测，仅单测覆盖错误分类
+- R Workbench 不在 OpenCode 官方「已验证客户端」名单内，兼容性不保证
+- AI 流量经 opencode.ai 网关，各模型留存 0–55 天不等；统计分析仍在本地 R 执行（README 已说明）
+
 ## [0.3.5] — 2026-11-23
 
 > **新功能：智能方法推荐。同时彻底修复第三方 v0.3.4 报告中的 8 条 issue。**
