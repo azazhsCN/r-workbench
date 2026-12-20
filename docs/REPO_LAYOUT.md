@@ -102,6 +102,7 @@
 - [ ] `npm run validate:stat` 全 PASS、exit 0（R 不在 PATH 时由 `scripts/validate/run-rscript.cjs` 自动查找；也可设 `RSCRIPT`）
 - [ ] README 的断言数 / 测试数与 `VALIDATION_RESULTS.md` 一致
 - [ ] `CHANGELOG.md` 已更新，且版本号与 `package.json` 一致
+- [ ] **GitHub Release 正文面向普通用户**：只写核心功能更新（每条一两句），不列内部任务/债务编号（如 T50、D07）、实现细节、已知局限 / 未做；完整技术与验证细节留在 `CHANGELOG.md`，正文附链接即可
 
 ## 新增文件该放哪
 
