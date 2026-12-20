@@ -2,6 +2,118 @@
 
 本项目遵循 [语义化版本](https://semver.org/lang/zh-CN/)。
 
+## [0.3.7] — 2026-12-20
+
+> **新功能：Agent 化** —— 工具卡片（T50/T51）、增量分析（T52）、多分析报告实体（T53）、
+> 执行前统计前提校验（T54）、AI 数字校验（T55）；并清算 v0.3.5 遗留的 D07（表题 i18n）与
+> D21（Rscript PATH）。
+
+### 🃏 工具卡片：每次分析都成为可追溯的 AnalysisStep（T50 + T51）
+
+- 新增 `AnalysisStep` 产物模型（`services/analysisSteps.ts`）与跨页面共享的
+  `AnalysisStepsContext`（wizard ↔ chat）：一次执行 = `id / source / method / params /
+  rCode / result / success / errors / warnings / tables / diagnostics / keyValues / plots /
+  interpretation / timestamp`；**失败也记步骤**（下一轮 AI 能看到错误并修正）。
+  切换数据集时自动清空（避免旧数据的结果被新数据误用）。
+- 新增 `AnalysisStepCard`：参数 / 三线表 / 图表 / 诊断与警告 / AI 解读 / R 代码 / 原始输出收在一张
+  可展开的卡片里；**R 代码与原始输出默认折叠**（生成器代码可达 400+ 行，压过结果会让首屏看不到表）。
+- 向导结果页与 Chat 执行结果统一用该卡片（取代两处各自内联的表格/解读/原始输出 JSX）；
+  Chat 不再丢 diagnostics（`parsed.diagnostics` 此前解析了但没用）。
+- PlotViewer 的图提升进 step：生成成功 → `appendPlot` → 卡片内显示图（带图注与「保存图片」）；
+  向导里 PlotViewer 只负责选图型/生成，不再重复预览，也不再重复跑一次分析代码与 AI 解读。
+- `common.tip` 语言键缺失（界面显示字面量 `common.tip:`，v0.3.5 遗留）已补；
+  `step.count.*` 改为「表 n / 图 n」（避免英文 `1 tables`）。
+
+### 🔁 增量分析：AI 能看到数据结构与上轮结果（T52，关闭 D20）
+
+- `services/dataContext.ts`：`buildDataContextSummary()` 用 `DatasetProfile`（均值/SD/偏度/峰度/
+  唯一值/量表题项/分组线索/ID 列/专家评分结构）+ 前 5 行预览（单元格截断、总长封顶）。
+- `services/analysisSteps.ts`：`buildStepsContext()` 把已执行步骤压成摘要（方法 / 参数 / 关键数值 /
+  诊断 / 警告 / 表名 / 图名），默认 3000 字符，**优先保留最近步骤**并注明省略。
+- `ChatPage.getDataContext()` = 数据摘要 + 步骤摘要；下一轮 AI 可基于上轮 t / p / r 继续分析。
+  R 原始输出不进上下文（摘要只取结构化事实，避免 token 膨胀）。
+- 实测（CDP 抓包）：Chat 请求的 system 消息含列画像（均值 84.6 / SD 7.637）、前 5 行预览、
+  分组线索、3 个已执行步骤摘要（含 `r=0.9282`）。
+
+### 📑 报告实体：多分析 → 一份 Word，含图（T53）
+
+- 新 IPC `officecli:generateReport`（共享契约 `DocxReportRequest/Result`，见 `src/shared/docxReport.ts`）：
+  1..30 节；跨节 ≤50 表 / ≤30 图；图仅接受 `data:image/png;base64,` + PNG magic + ≤8MB；
+  标题/节标题/图注上限与中文错误定位（「第 X 节第 Y 张表/图：…」）。
+  排版：报告标题 18pt / 节标题 16pt / 表题 14pt / 图注斜体 10pt。
+- 主进程用 officecli `create → batch（insert 表 + 图片段 \`/body/p[N]\`）→ close → copy`；
+  与单次 `generateDocx` 共用 `runDocxBatch` / 表命令构造，单次导出语义逐字节不变（17/17 对比）。
+- `ReportExportButton`（Chat 状态栏 + 向导结果页）：列出本次所有步骤（来源/方法/表图数/参数），
+  勾选 + 自定义标题；每节 = 编号标题 + 三线表 + AI 解读 + 图（`图 {step}-{n}：{图型}`）。
+  officecli 缺失时**降级导出 HTML**（多节含图），不静默失败。
+- 真实 CLI e2e：3 节 / 3 表 / 2 图（`docs/screenshots` 真实图片）→ 582KB docx，`officecli validate`
+  通过；包内 2 张 PNG 字节 = 原图。PlotViewer 的图 1800×1200、报告内宽 6in（= 300 DPI）。
+  真实 handler 探针：成功 + 5 类失败（越界路径 / 坏 PNG / 超限等）均按契约返回。
+
+### 🚦 统计前提校验：执行前拦截 + 替代建议（T54）
+
+- `services/preconditions.ts`：`checkPreconditions(input)` 纯函数（不 import i18n），覆盖全部 24 个方法；
+  规则与生成器硬门槛对齐：有效样本量、每组 n、分组水平数（t 恰好 2 组 / ANOVA ≥2 组）、常量列、
+  卡方期望频数（>20% 单元格 <5 或最小 <1；2×2 给出 Fisher 建议）、Logistic 水平 2–10 与最小类别 ≥5、
+  EFA n≥max(30,p+2)、CFA/SEM n≥100、中介类 n≥50、路径/层次区块/角色重复/类型/缺失等。
+- 向导「开始分析」前校验；有 issue → **留在配置页**展示原因 + 建议（如 t 检验 3 组 → 建议 ANOVA），不执行 R。
+- 34 个 i18n 键（24 消息 + 10 建议）中英双语；206 条单测（24 方法典型数据放行 + 各规则正反例）。
+- 边界：仅向导路径拦截；chat 由 AI 生成 R 后自动执行的路径不做前置校验（本版范围）。
+
+### 🔢 AI 数字校验：解读里的数字有据可查（T55）
+
+- `services/numberVerification.ts`：从 tables（表头/单元格/表注）+ keyValues 值 + diagnostics 值建事实集，
+  扫描解读中的数字（百分比 / 科学计数 / 千分位 / 负号 / `p < .001` 等），按小数位 half-up 舍入对齐、
+  至少 2 位有效数字；科学计数法另允许 0.1% 相对容差。
+- 步骤卡片在解读下方展示：有数字被核对且全部匹配 → `✓ 数字核对：n 个数字与结果一致`；
+  有未匹配 → 黄色告警 + token + 上下文，提示人工核对（不修改解读原文）。
+- 定向跳过：小整数（|v|≤99，组数/题项数/df 等）、年份、常用阈值（.05/.01/.001/.95/…）。
+- **边界（刻意）**：只核对数字是否在结果中出现，**不判断语境/标签对应/显著性表述**；
+  派生数字（如 R²→百分比）、只在 rawOutput 的中间量、1 位有效数字粗舍入可能被报未匹配；
+  小整数/阈值不核对（漏报面）。116 条单测覆盖舍入/截断/符号/百分比/计数/真实 parser 输出集成。
+
+### 🌐 D07：表题 / 表头 / 表注 / 诊断 i18n
+
+- `parseROutput(output, translator?)` 新增可选 `ParserTranslator`；不传时**逐字回退中文**（既有测试不变）。
+  `parserTranslate.ts` 提供 i18next 注入；Wizard / Chat / PlotViewer 调用点全部接入。
+- 新增 `parser.*` 522 键/语言（zh/en 键集一致）：56 个表题、274 个表头键、56 个表注位点（Logistic 双表注
+  共 57 个表注键）、诊断 label / 固定枚举值 / 行标签 / 参考标准。英文界面表题/表头/表注/诊断均为英文
+  （26 份样例全量无 CJK 测试）。
+- 中文输出保持不变；`keyValues` 键名不动（下游 T52/T55 依赖）；R 自由文本（`CONCL`、`*_NOTE` 等）保持原样。
+- 修复两处依赖中文文案的内部判断：Logistic `isOrdinal` 改从 `LOGIT_SPEC` 取；MM 表注 Bootstrap 配置
+  改引用建表时保存的对象，不再按中文标题匹配。
+- 英文界面实测：Descriptive 表题 `Table 1. Descriptive statistics`、表头 `Variable/N/M/SD/...`、表注全英文。
+
+### 🛠 D21：`npm run validate:stat` 本地不再必失败
+
+- 新增 `scripts/validate/run-rscript.cjs`：查找 Rscript 顺序 = `RSCRIPT` 环境变量 → PATH → `R_HOME/bin`
+  → Windows 常见安装（`Program Files\R\R-*\bin`，取版本号最大）→ macOS/Linux 常见路径；
+  找不到时打印可操作提示并 exit 1。
+- `validate:stat` / `validate:oracle-failure` 改走该启动器（CI 行为不变）。
+- 本机实测 `npm run validate:stat`：**24/24 方法，1215 断言 PASS，exit 0**；
+  `VALIDATION_RESULTS.md` 刷新为本次运行时间。
+
+### 质量
+
+| 检查项 | v0.3.6 | v0.3.7 |
+|---|---|---|
+| typecheck:node / web | 0 / 0 错误 | 0 / 0 错误 |
+| lint | 0 error / 0 warning | 0 error / 0 warning |
+| 单元测试 | 554（23 文件） | **994**（29 文件，+440：D07 76 / T54 206 / T55 116 / T53 23 / step+report 19） |
+| 统计验证 | 1215 断言 | 1215 断言（无统计生成器改动） |
+| 真实 UI 走查（CDP） | 真实 Key 走查 | 3 个脚本共 59 项断言全 PASS：主流程 16 / T54·T55·T52 28 / 英文 15（AI 用 mock fetch，不耗 token） |
+| 失败能力 | 14 处注入 | 增量：2 处变异（`buildStepsContext` 恒空、`reportSections` 丢图）均变红；T54/T55 正反例 322 条 |
+
+### 已知局限 / 未做
+
+- T55 只核对数字出现性，不校验语义；边界见上。
+- T54 在 2×2 低期望频数时阻断卡方（生成器本可附 Fisher 行）——当前建议合并类别/增样本；未做「仍要运行」豁免。
+- 报告导出 UI 的保存对话框是原生对话框：自动化走查验证到步骤勾选/对话框/payload 映射与真实 officecli 主进程
+  （e2e + handler 探针）；未在自动化里点穿原生保存框。
+- D22（`resultSchema.ts` / `jstr…jemit` 死代码）本版未清理；T50 基于现有 `ParsedAnalysis` 设计，不依赖 JSON 通道。
+- 未做 tools / function calling；「连续分析」由 T52 的回灌 + 下一轮提问实现。
+- 中英文 `common.tip` 缺键顺带修复（v0.3.5 遗留）；英文界面语言包全量键一致性保持（1099 键/语言）。
+
 ## [0.3.6] — 2026-12-17
 
 > **新功能：OpenCode Go 订阅兼容。** 订阅 Go 后可直接在 R Workbench 里用 Go 的模型跑 AI 对话与结果解读。

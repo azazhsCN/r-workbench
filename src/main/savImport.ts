@@ -4,7 +4,12 @@
  * 本文件承载两类可测逻辑（v0.2.6 只允许新增这一个文件）：
  *   1) SPSS (.sav) 导入：SysVarType 映射、逐行读取与截断检测、缺失值统计（T2/T3）
  *   2) Word 导出：officecli batch 命令构造与输入校验（T12）
+ *      + 多节报告（T53）：多 section（heading / tables / interpretation / images）校验与命令构造。
+ *        报告侧同样只依赖纯 JS（PNG data URL 用 Buffer 解码，不碰 fs/electron），可直接单测。
  */
+
+import { DOCX_REPORT_LIMITS } from '../shared/docxReport'
+import type { DocxReportImageInput, DocxReportSectionInput } from '../shared/docxReport'
 
 /* ═══════════════════════════════════════════════════════════════
  * 一、SPSS (.sav) 导入
@@ -611,48 +616,61 @@ export function validateDocxPayload(data: unknown): NormalizedDocxPayload {
             throw new Error('无效参数：interpretation 必须是字符串')
           })()
 
-  let totalCells = 0
-  const tables: NormalizedDocxTable[] = payload.tables.map((raw, index) => {
-    const label = `第 ${index + 1} 张表`
-    if (!raw || typeof raw !== 'object' || Array.isArray(raw)) {
-      throw new Error(`${label}：表格必须是对象`)
-    }
-    const t = raw as DocxTableInput
-    if (!Array.isArray(t.headers)) throw new Error(`${label}：headers 必须是数组`)
-    if (!Array.isArray(t.rows)) throw new Error(`${label}：rows 必须是数组`)
-
-    const headers = t.headers.map((h) => toDocxText(h, MAX_DOCX_TABLE_LABEL_CHARS))
-    const rows = t.rows.map((row) => {
-      if (!Array.isArray(row)) throw new Error(`${label}：rows 的元素必须是数组`)
-      return row.map((cell) => toDocxText(cell, MAX_DOCX_TEXT_CHARS))
-    })
-
-    if (rows.length + 1 > MAX_DOCX_TABLE_ROWS) {
-      throw new Error(`${label}：行数超限（${rows.length} + 表头 > ${MAX_DOCX_TABLE_ROWS}）`)
-    }
-    const widest = rows.reduce((m, r) => Math.max(m, r.length), 0)
-    const cols = Math.max(headers.length, widest)
-    if (cols === 0) throw new Error(`${label}：表头与数据行都为空`)
-    if (cols > MAX_DOCX_TABLE_COLS) {
-      throw new Error(`${label}：列数超限（${cols} > ${MAX_DOCX_TABLE_COLS}）`)
-    }
-
-    totalCells += (rows.length + 1) * cols
-    if (totalCells > MAX_DOCX_CELLS) {
-      throw new Error(`单元格总量超限（> ${MAX_DOCX_CELLS}）`)
-    }
-
-    return {
-      title: toDocxText(t.title, MAX_DOCX_TABLE_LABEL_CHARS),
-      note: toDocxText(t.note, MAX_DOCX_TABLE_LABEL_CHARS),
-      headers,
-      rows,
-      cols,
-      tableRows: rows.length + 1
-    }
-  })
+  const cellState: TableCellState = { totalCells: 0 }
+  const tables: NormalizedDocxTable[] = payload.tables.map((raw, index) =>
+    normalizeDocxTable(raw, `第 ${index + 1} 张表`, cellState)
+  )
 
   return { title, tables, interpretation, savePath }
+}
+
+/** 跨表累计状态：单次导出与多节报告共用同一个 MAX_DOCX_CELLS 上限 */
+interface TableCellState {
+  totalCells: number
+}
+
+/**
+ * 校验并归一化**一张**表（单次导出与多节报告共用，避免两份校验逻辑漂移）。
+ * `label` 是错误信息前缀：单次导出为「第 N 张表」，报告为「第 X 节第 Y 张表」。
+ * `cellState.totalCells` 跨表累计，超过 MAX_DOCX_CELLS 抛错。
+ */
+function normalizeDocxTable(raw: unknown, label: string, cellState: TableCellState): NormalizedDocxTable {
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) {
+    throw new Error(`${label}：表格必须是对象`)
+  }
+  const t = raw as DocxTableInput
+  if (!Array.isArray(t.headers)) throw new Error(`${label}：headers 必须是数组`)
+  if (!Array.isArray(t.rows)) throw new Error(`${label}：rows 必须是数组`)
+
+  const headers = t.headers.map((h) => toDocxText(h, MAX_DOCX_TABLE_LABEL_CHARS))
+  const rows = t.rows.map((row) => {
+    if (!Array.isArray(row)) throw new Error(`${label}：rows 的元素必须是数组`)
+    return row.map((cell) => toDocxText(cell, MAX_DOCX_TEXT_CHARS))
+  })
+
+  if (rows.length + 1 > MAX_DOCX_TABLE_ROWS) {
+    throw new Error(`${label}：行数超限（${rows.length} + 表头 > ${MAX_DOCX_TABLE_ROWS}）`)
+  }
+  const widest = rows.reduce((m, r) => Math.max(m, r.length), 0)
+  const cols = Math.max(headers.length, widest)
+  if (cols === 0) throw new Error(`${label}：表头与数据行都为空`)
+  if (cols > MAX_DOCX_TABLE_COLS) {
+    throw new Error(`${label}：列数超限（${cols} > ${MAX_DOCX_TABLE_COLS}）`)
+  }
+
+  cellState.totalCells += (rows.length + 1) * cols
+  if (cellState.totalCells > MAX_DOCX_CELLS) {
+    throw new Error(`单元格总量超限（> ${MAX_DOCX_CELLS}）`)
+  }
+
+  return {
+    title: toDocxText(t.title, MAX_DOCX_TABLE_LABEL_CHARS),
+    note: toDocxText(t.note, MAX_DOCX_TABLE_LABEL_CHARS),
+    headers,
+    rows,
+    cols,
+    tableRows: rows.length + 1
+  }
 }
 
 const THREE_LINE_TABLE_PROPS: Record<string, string> = {
@@ -685,68 +703,7 @@ export function buildDocxBatchCommands(payload: NormalizedDocxPayload): Officecl
   })
 
   payload.tables.forEach((table, ti) => {
-    const tableIdx = ti + 1
-
-    if (table.title) {
-      cmds.push({
-        command: 'add',
-        parent: '/',
-        type: 'paragraph',
-        props: { text: table.title, bold: 'true', size: '14' }
-      })
-    }
-
-    // 建表：cols 已取 max(headers, 最长行)，绝不越界
-    cmds.push({
-      command: 'add',
-      parent: '/',
-      type: 'table',
-      props: { rows: String(table.tableRows), cols: String(table.cols) }
-    })
-
-    // 三线表外观
-    cmds.push({
-      command: 'set',
-      path: `/body/tbl[${tableIdx}]`,
-      props: { ...THREE_LINE_TABLE_PROPS }
-    })
-
-    // 表头行底部细线 + 表头文字
-    for (let c = 0; c < table.cols; c++) {
-      cmds.push({
-        command: 'set',
-        path: `/body/tbl[${tableIdx}]/tr[1]/tc[${c + 1}]`,
-        props: { 'border.bottom': 'single', 'border.bottom.sz': '4' }
-      })
-    }
-    for (let c = 0; c < table.headers.length; c++) {
-      cmds.push({
-        command: 'set',
-        path: `/body/tbl[${tableIdx}]/tr[1]/tc[${c + 1}]`,
-        props: { text: table.headers[c], bold: 'true' }
-      })
-    }
-
-    // 数据行（只写该行真实存在的单元格）
-    for (let r = 0; r < table.rows.length; r++) {
-      const row = table.rows[r]
-      for (let c = 0; c < row.length; c++) {
-        cmds.push({
-          command: 'set',
-          path: `/body/tbl[${tableIdx}]/tr[${r + 2}]/tc[${c + 1}]`,
-          props: { text: row[c] }
-        })
-      }
-    }
-
-    if (table.note) {
-      cmds.push({
-        command: 'add',
-        parent: '/',
-        type: 'paragraph',
-        props: { text: table.note, italic: 'true', size: '10' }
-      })
-    }
+    cmds.push(...buildTableCommands(table, ti + 1))
   })
 
   // 解读文字
@@ -764,6 +721,89 @@ export function buildDocxBatchCommands(payload: NormalizedDocxPayload): Officecl
   }
 
   return cmds
+}
+
+/**
+ * 生成**一张表**的全部 batch 命令：表题 → 建表 → 三线表边框 → 表头行 → 数据行 → 表注。
+ * 单次导出（`buildDocxBatchCommands`）与多节报告（`buildReportBatchCommands`）共用，命令顺序
+ * 与旧实现逐条一致。
+ *
+ * ⚠️ 表题 / 表注是 `add paragraph`，会占用 `/body/p[N]` 段落序号；表格本身不占段落序号。
+ * 报告侧因此用 `countRootParagraphCommands` 把本函数返回的段落数计入图片锚点计数。
+ */
+function buildTableCommands(table: NormalizedDocxTable, tableIdx: number): OfficecliBatchCommand[] {
+  const cmds: OfficecliBatchCommand[] = []
+
+  if (table.title) {
+    cmds.push({
+      command: 'add',
+      parent: '/',
+      type: 'paragraph',
+      props: { text: table.title, bold: 'true', size: '14' }
+    })
+  }
+
+  // 建表：cols 已取 max(headers, 最长行)，绝不越界
+  cmds.push({
+    command: 'add',
+    parent: '/',
+    type: 'table',
+    props: { rows: String(table.tableRows), cols: String(table.cols) }
+  })
+
+  // 三线表外观
+  cmds.push({
+    command: 'set',
+    path: `/body/tbl[${tableIdx}]`,
+    props: { ...THREE_LINE_TABLE_PROPS }
+  })
+
+  // 表头行底部细线 + 表头文字
+  for (let c = 0; c < table.cols; c++) {
+    cmds.push({
+      command: 'set',
+      path: `/body/tbl[${tableIdx}]/tr[1]/tc[${c + 1}]`,
+      props: { 'border.bottom': 'single', 'border.bottom.sz': '4' }
+    })
+  }
+  for (let c = 0; c < table.headers.length; c++) {
+    cmds.push({
+      command: 'set',
+      path: `/body/tbl[${tableIdx}]/tr[1]/tc[${c + 1}]`,
+      props: { text: table.headers[c], bold: 'true' }
+    })
+  }
+
+  // 数据行（只写该行真实存在的单元格）
+  for (let r = 0; r < table.rows.length; r++) {
+    const row = table.rows[r]
+    for (let c = 0; c < row.length; c++) {
+      cmds.push({
+        command: 'set',
+        path: `/body/tbl[${tableIdx}]/tr[${r + 2}]/tc[${c + 1}]`,
+        props: { text: row[c] }
+      })
+    }
+  }
+
+  if (table.note) {
+    cmds.push({
+      command: 'add',
+      parent: '/',
+      type: 'paragraph',
+      props: { text: table.note, italic: 'true', size: '10' }
+    })
+  }
+
+  return cmds
+}
+
+/**
+ * 一批命令里在 `/` 上追加的 paragraph 数 = 这些命令会占用的 `/body/p[N]` 序号数
+ *（表格、单元格 set、picture 都不占段落序号）。
+ */
+function countRootParagraphCommands(commands: readonly OfficecliBatchCommand[]): number {
+  return commands.filter((c) => c.command === 'add' && c.parent === '/' && c.type === 'paragraph').length
 }
 
 /** officecli 的执行计划：常数个进程（旧实现是 O(行×列) 个） */
@@ -812,5 +852,338 @@ export function parseOfficecliEnvelope(stdout: string): {
   } catch {
     // 非 JSON（例如 --json 未生效）：只要退出码为 0 就当作成功，把输出留给调用方记录
     return { success: true, error: null, warnings: [] }
+  }
+}
+
+/* ═══════════════════════════════════════════════════════════════
+ * 四、多节 Word 报告（T53：多分析 → 一份 Word，含图片）
+ *
+ * 与单次导出（第三节）的关系：
+ *   - 校验 / 命令构造**并排复用**：表格走同一个 `normalizeDocxTable`，命令走同一个
+ *     `buildTableCommands`；单次导出的入参、命令序列与返回语义完全不变。
+ *   - 报告新增：多节标题、解读、每节表格（序号跨节连续）、PNG 图片（占位段 + picture run + 图注）。
+ *
+ * 段落计数规则（图片 parent 的 /body/p[N] 必须精确）：
+ *   1) 只有 `{"command":"add","parent":"/","type":"paragraph"}` 会新增一个 `/body/p[N]`：
+ *      报告标题、节标题、表题、表注、解读的每个非空行、图片占位段、图注。
+ *   2) 表格 `add table` 与单元格 `set` 不占段落序号；`add picture` 是挂到已有段落上的 run，
+ *      也不占段落序号。
+ *   3) 图片流程：先 add 一个 `{text:' '}` 占位段（它成为 `/body/p[N]`，N = 此前已添加段落数 + 1），
+ *      紧接着以该段为 parent 执行 `add picture`，最后按需 add 图注段。
+ *   4) 实现上所有正文段落都经同一个 `addParagraph()` 追加并自增 `paragraphCount`；
+ *      表格命令里的表题/表注段落用 `countRootParagraphCommands()` 补计，表本身不计。
+ * ═══════════════════════════════════════════════════════════════ */
+
+export const MAX_REPORT_SECTIONS = DOCX_REPORT_LIMITS.maxSections
+export const MAX_REPORT_IMAGES = DOCX_REPORT_LIMITS.maxImages
+export const MAX_REPORT_IMAGE_BYTES = DOCX_REPORT_LIMITS.maxImageBytes
+export const MAX_REPORT_CAPTION_CHARS = DOCX_REPORT_LIMITS.maxCaptionChars
+export const MAX_REPORT_HEADING_CHARS = DOCX_REPORT_LIMITS.maxHeadingChars
+/** 全报告表格总数上限（= 单次导出的 MAX_DOCX_TABLES，二者由单测钉住一致） */
+export const MAX_REPORT_TABLES = DOCX_REPORT_LIMITS.maxTables
+
+/** PNG data URL 前缀（必须严格匹配；不接受 jpeg/webp/svg 或大小写变体） */
+export const PNG_DATA_URL_PREFIX = 'data:image/png;base64,'
+/** PNG 文件头 magic bytes：89 50 4E 47（完整签名前 4 字节） */
+export const PNG_MAGIC_BYTES = [0x89, 0x50, 0x4e, 0x47] as const
+
+/** 校验/归一化后的图片（dataUrl 保留原串，IPC 层落盘时再解码；bytes 供诊断/单测） */
+export interface NormalizedReportImage {
+  dataUrl: string
+  /** 已去空白并截断到 MAX_REPORT_CAPTION_CHARS 的图注；无图注为 '' */
+  caption: string
+  /** 解码后的 PNG 字节数 */
+  bytes: number
+}
+
+export interface NormalizedReportSection {
+  heading: string
+  /** 无解读时为 '' */
+  interpretation: string
+  tables: NormalizedDocxTable[]
+  images: NormalizedReportImage[]
+}
+
+export interface NormalizedReportPayload {
+  title: string
+  savePath: string
+  sections: NormalizedReportSection[]
+}
+
+/**
+ * 严格解码一张 PNG data URL。
+ *
+ * 校验顺序：前缀 → base64 字符集/长度 → 解码大小（单张 ≤ maxBytes）→ PNG magic → Buffer。
+ * 不信任 `Buffer.from(x, 'base64')` 的宽松行为（它会静默忽略非法字符并解出截断数据）：
+ * 这里要求标准 base64（允许省略末尾 `=` 的等价写法，内部补回），并重新编码比对以拒绝
+ * 非法尾比特 / 多余填充。
+ *
+ * 只检查 PNG 文件头 `89 50 4E 47`（按契约）；IHDR 结构与 CRC 由最终 officecli 写入/validate 兜底。
+ * 抛出的 Error.message 以 `label` 开头（如「第 2 节第 1 张图：…」）。
+ */
+export function decodePngDataUrl(
+  dataUrl: unknown,
+  label = '图片',
+  maxBytes: number = MAX_REPORT_IMAGE_BYTES
+): Buffer {
+  if (typeof dataUrl !== 'string' || !dataUrl.startsWith(PNG_DATA_URL_PREFIX)) {
+    throw new Error(`${label}：仅支持 PNG data URL（必须以 ${PNG_DATA_URL_PREFIX} 开头）`)
+  }
+  const payload = dataUrl.slice(PNG_DATA_URL_PREFIX.length)
+  if (payload.length === 0) throw new Error(`${label}：PNG base64 数据为空`)
+
+  // 早拒：合法 base64 的编码长度超过 4*ceil(maxBytes/3) 时，解码结果必然 > maxBytes。
+  // 放在 regex/解码之前，避免为超大输入分配内存或做无谓扫描。
+  if (payload.length > 4 * Math.ceil(maxBytes / 3)) {
+    throw new Error(`${label}：图片过大（解码后超过 ${maxBytes} 字节，上限 ${maxBytes} 字节）`)
+  }
+
+  // 字符集：标准 base64 字母表，`=` 只能出现在末尾且最多 2 个；长度 % 4 === 1 不可能是合法 base64
+  if (!/^[A-Za-z0-9+/]+={0,2}$/.test(payload) || payload.length % 4 === 1) {
+    throw new Error(`${label}：PNG base64 数据无效`)
+  }
+  // 补齐省略的末尾 '='（标准 base64 允许省略），再按补齐后的串计算真实填充数
+  const padded = payload + '='.repeat((4 - (payload.length % 4)) % 4)
+  const padding = padded.endsWith('==') ? 2 : padded.endsWith('=') ? 1 : 0
+  const estimatedBytes = (padded.length / 4) * 3 - padding
+  if (estimatedBytes > maxBytes) {
+    throw new Error(`${label}：图片过大（解码后 ${estimatedBytes} 字节，上限 ${maxBytes} 字节）`)
+  }
+
+  const buf = Buffer.from(padded, 'base64')
+  // 重新编码必须与补齐后的输入完全一致：拒绝非规范尾比特、内嵌填充等宽松解码才能"洗白"的输入
+  if (buf.length !== estimatedBytes || buf.toString('base64') !== padded) {
+    throw new Error(`${label}：PNG base64 数据无效`)
+  }
+  if (
+    buf.length < PNG_MAGIC_BYTES.length ||
+    buf[0] !== PNG_MAGIC_BYTES[0] ||
+    buf[1] !== PNG_MAGIC_BYTES[1] ||
+    buf[2] !== PNG_MAGIC_BYTES[2] ||
+    buf[3] !== PNG_MAGIC_BYTES[3]
+  ) {
+    throw new Error(`${label}：不是有效的 PNG 图片（缺少 89 50 4E 47 文件头）`)
+  }
+  return buf
+}
+
+/**
+ * 校验并归一化多节报告请求（`officecli:generateReport` 的入参）。
+ *
+ * 约束：
+ *   - title 非空字符串（截断到 MAX_DOCX_TEXT_CHARS，与单次导出一致）；savePath 非空字符串
+ *   - sections 数组，1..30 节；每节 heading 非空字符串；interpretation 可选字符串
+ *   - tables 可选数组；单表校验完全复用 `normalizeDocxTable`（行/列/单元格上限、参差行归一化），
+ *     全报告总表数 ≤ MAX_REPORT_TABLES，总单元格 ≤ MAX_DOCX_CELLS（跨节累计）
+ *   - images 可选数组；全报告 ≤ 30 张；每张 dataUrl 必须是合法 PNG data URL（magic 89 50 4E 47、
+ *     解码后 ≤ 8MB）；caption 可选字符串，截断到 MAX_REPORT_CAPTION_CHARS
+ *   - 错误信息全部中文；表/图错误带「第 X 节第 Y 张表/图」定位
+ *
+ * 纯函数：只做结构、文本、计数与 PNG 解码校验，不读写文件（图片落盘在 IPC handler 中做）。
+ */
+export function validateReportPayload(data: unknown): NormalizedReportPayload {
+  if (!data || typeof data !== 'object' || Array.isArray(data)) {
+    throw new Error('无效参数：导出请求必须是对象')
+  }
+  const payload = data as { title?: unknown; savePath?: unknown; sections?: unknown }
+
+  if (typeof payload.title !== 'string') throw new Error('无效参数：title 必须是字符串')
+  const title = toDocxText(payload.title, MAX_DOCX_TEXT_CHARS)
+  if (title.trim() === '') throw new Error('无效参数：title 不能为空')
+
+  if (typeof payload.savePath !== 'string' || payload.savePath.trim() === '') {
+    throw new Error('无效参数：savePath 必须是字符串')
+  }
+  const savePath = payload.savePath
+
+  if (!Array.isArray(payload.sections)) throw new Error('无效参数：sections 必须是数组')
+  if (payload.sections.length === 0) throw new Error('sections 不能为空（至少需要 1 节）')
+  if (payload.sections.length > MAX_REPORT_SECTIONS) {
+    throw new Error(`节数超限（${payload.sections.length} > ${MAX_REPORT_SECTIONS}）`)
+  }
+
+  // 第一遍：节级结构 + 文档级数量上限（先给出准确的「N > 上限」数字，再逐项校验内容）
+  let tableTotal = 0
+  let imageTotal = 0
+  payload.sections.forEach((raw, si) => {
+    const label = `第 ${si + 1} 节`
+    if (!raw || typeof raw !== 'object' || Array.isArray(raw)) {
+      throw new Error(`${label}：section 必须是对象`)
+    }
+    const section = raw as DocxReportSectionInput
+    if (typeof section.heading !== 'string') throw new Error(`${label}：heading 必须是字符串`)
+    if (toDocxText(section.heading, MAX_REPORT_HEADING_CHARS).trim() === '') {
+      throw new Error(`${label}：heading 不能为空`)
+    }
+    if (
+      section.interpretation !== undefined &&
+      section.interpretation !== null &&
+      typeof section.interpretation !== 'string'
+    ) {
+      throw new Error(`${label}：interpretation 必须是字符串`)
+    }
+    // tables / images 缺省、undefined 或 null 都视为空数组（渲染层可选字段常传 null）
+    if (section.tables !== undefined && section.tables !== null && !Array.isArray(section.tables)) {
+      throw new Error(`${label}：tables 必须是数组`)
+    }
+    if (section.images !== undefined && section.images !== null && !Array.isArray(section.images)) {
+      throw new Error(`${label}：images 必须是数组`)
+    }
+    tableTotal += section.tables?.length ?? 0
+    imageTotal += section.images?.length ?? 0
+  })
+  if (tableTotal > MAX_REPORT_TABLES) {
+    throw new Error(`表格数量超限（${tableTotal} > ${MAX_REPORT_TABLES}）`)
+  }
+  if (imageTotal > MAX_REPORT_IMAGES) {
+    throw new Error(`图片数量超限（${imageTotal} > ${MAX_REPORT_IMAGES}）`)
+  }
+
+  // 第二遍：逐节归一化（表格复用单次导出校验；图片严格解码验证 PNG + 大小）
+  const cellState: TableCellState = { totalCells: 0 }
+  const sections: NormalizedReportSection[] = payload.sections.map((raw, si) => {
+    const section = raw as DocxReportSectionInput
+    const label = `第 ${si + 1} 节`
+    const heading = toDocxText(section.heading, MAX_REPORT_HEADING_CHARS)
+    const interpretation = typeof section.interpretation === 'string' ? section.interpretation : ''
+    const tables = (section.tables ?? []).map((t, ti) =>
+      normalizeDocxTable(t, `${label}第 ${ti + 1} 张表`, cellState)
+    )
+    const images = (section.images ?? []).map((rawImage, ii): NormalizedReportImage => {
+      const imageLabel = `${label}第 ${ii + 1} 张图`
+      if (!rawImage || typeof rawImage !== 'object' || Array.isArray(rawImage)) {
+        throw new Error(`${imageLabel}：图片必须是对象`)
+      }
+      const img = rawImage as DocxReportImageInput
+      const png = decodePngDataUrl(img.dataUrl, imageLabel)
+      if (img.caption !== undefined && img.caption !== null && typeof img.caption !== 'string') {
+        throw new Error(`${imageLabel}：caption 必须是字符串`)
+      }
+      const caption = typeof img.caption === 'string' ? toDocxText(img.caption, MAX_REPORT_CAPTION_CHARS).trim() : ''
+      return { dataUrl: img.dataUrl, caption, bytes: png.length }
+    })
+    return { heading, interpretation, tables, images }
+  })
+
+  return { title, savePath, sections }
+}
+
+/** 按「节顺序 → 节内图片顺序」展平图片（与 `buildReportBatchCommands` 的 `imagePaths` 顺序一一对应） */
+export function flattenReportImages(payload: Pick<NormalizedReportPayload, 'sections'>): NormalizedReportImage[] {
+  const images: NormalizedReportImage[] = []
+  for (const section of payload.sections) images.push(...(section.images ?? []))
+  return images
+}
+
+/** 全报告图片总数 */
+export function countReportImages(payload: Pick<NormalizedReportPayload, 'sections'>): number {
+  return flattenReportImages(payload).length
+}
+
+/** 全报告表格总数 */
+export function countReportTables(payload: Pick<NormalizedReportPayload, 'sections'>): number {
+  return payload.sections.reduce((n, section) => n + (section.tables?.length ?? 0), 0)
+}
+
+/**
+ * 构造多节报告的 officecli `batch` 命令数组（纯函数）。
+ *
+ * `imagePaths[i]` 必须对应 `flattenReportImages(payload)[i]`，是 PNG 已落盘后的**绝对路径**
+ *（IPC handler 先解码写进 mkdtemp 的临时目录，再把路径传进来）。
+ *
+ * 输出顺序：
+ *   标题（bold 18）→ 每节 [
+ *     heading（bold 16）
+ *     → 每张表：表题（bold 14，若有）→ 三线表（表头/数据/边框；`/body/tbl[K]` 的 K 跨节连续）
+ *               → 表注（italic 10，若有）
+ *     → 解读的每个非空行（各一段；空行跳过）
+ *     → 每张图：占位段 `' '` → `add picture parent=/body/p[N] {src, width:'6in'}`
+ *               → 图注段（italic 10，caption 非空时；文案原样写入，不自动加「图：」）
+ *   ]
+ *
+ * 段落锚点 N 由 `paragraphCount` 精确维护（见本节顶部规则）；表题/表注经
+ * `countRootParagraphCommands` 计入。`imagePaths` 数量必须与图片数严格一致。
+ */
+export function buildReportBatchCommands(
+  payload: NormalizedReportPayload,
+  imagePaths: string[]
+): OfficecliBatchCommand[] {
+  const flatImages = flattenReportImages(payload)
+  if (!Array.isArray(imagePaths)) throw new Error('imagePaths 必须是数组')
+  if (imagePaths.length !== flatImages.length) {
+    throw new Error(`imagePaths 数量（${imagePaths.length}）与报告图片数量（${flatImages.length}）不一致`)
+  }
+  for (let i = 0; i < imagePaths.length; i++) {
+    if (typeof imagePaths[i] !== 'string' || imagePaths[i].trim() === '') {
+      throw new Error(`第 ${i + 1} 张图片的落盘路径无效（imagePaths 必须是非空字符串）`)
+    }
+  }
+
+  const cmds: OfficecliBatchCommand[] = []
+  /** 已追加到 /body 的段落数；下一个段落将是 `/body/p[paragraphCount + 1]` */
+  let paragraphCount = 0
+  /** 已创建的表格数（跨节累计）；下一个表格是 `/body/tbl[tableCount + 1]` */
+  let tableCount = 0
+  let flatIndex = 0
+
+  /** 追加一个 /body 段落并返回其 1 基序号。所有正文段落必须经此函数，图片锚点才不会错位 */
+  const addParagraph = (props: Record<string, string>): number => {
+    cmds.push({ command: 'add', parent: '/', type: 'paragraph', props })
+    paragraphCount += 1
+    return paragraphCount
+  }
+
+  // 报告标题
+  addParagraph({ text: payload.title, bold: 'true', size: '18' })
+
+  for (const section of payload.sections) {
+    // 节标题（heading 原样写入；如需「一、」编号由调用方在 heading 里给出）
+    addParagraph({ text: section.heading, bold: 'true', size: '16' })
+
+    // 表格：复用单次导出的三线表命令；表格序号跨节连续
+    for (const table of section.tables ?? []) {
+      tableCount += 1
+      const tableCmds = buildTableCommands(table, tableCount)
+      cmds.push(...tableCmds)
+      // 表题/表注也是正文段落 → 计入图片锚点；表格本身不计
+      paragraphCount += countRootParagraphCommands(tableCmds)
+    }
+
+    // 解读：每个非空行一段（空行跳过，与单次导出一致；不额外加空段）
+    if (section.interpretation) {
+      for (const line of section.interpretation.split(/\r?\n/)) {
+        if (!line.trim()) continue
+        addParagraph({ text: toDocxText(line) })
+      }
+    }
+
+    // 图片：占位段（成为 /body/p[N]）→ picture run 挂在该段 → 可选图注段
+    for (const image of section.images ?? []) {
+      const src = imagePaths[flatIndex]
+      flatIndex += 1
+      const anchor = addParagraph({ text: ' ' })
+      cmds.push({
+        command: 'add',
+        parent: `/body/p[${anchor}]`,
+        type: 'picture',
+        props: { src, width: '6in' }
+      })
+      if (image.caption) {
+        addParagraph({ text: image.caption, italic: 'true', size: '10' })
+      }
+    }
+  }
+
+  return cmds
+}
+
+/** 多节报告的执行计划（与单次导出同形：命令数 + 固定 3 个 officecli 子进程） */
+export function planReportExport(payload: NormalizedReportPayload, imagePaths: string[]): DocxExportPlan {
+  const commands = buildReportBatchCommands(payload, imagePaths)
+  return {
+    commandCount: commands.length,
+    // create + batch + close
+    processCount: 3,
+    commands
   }
 }

@@ -6,20 +6,28 @@ import { tmpdir } from 'os'
 import { execFile } from 'child_process'
 import { promisify } from 'util'
 import { SavBufferReader } from 'sav-reader'
+import type { DocxReportResult } from '../shared/docxReport'
 import {
   MAX_SAV_FILE_BYTES,
   MAX_SAV_ROWS,
   buildTruncationNotice,
   compareRVersionDesc,
   computeColumnInfo,
+  countReportTables,
   createSavRowReader,
   declaredCaseCount,
+  decodePngDataUrl,
+  flattenReportImages,
   parseOfficecliEnvelope,
   parseRScriptStdout,
   parseRWarnings,
   planDocxExport,
+  planReportExport,
   readSavRowsIncremental,
-  validateDocxPayload
+  validateDocxPayload,
+  validateReportPayload,
+  type DocxExportPlan,
+  type OfficecliBatchCommand
 } from './savImport'
 
 const execFileAsync = promisify(execFile)
@@ -1082,32 +1090,39 @@ cat(paste(installed, collapse = ","))`
     }
   })
 
-  ipcMain.handle('officecli:generateDocx', async (_event, data: unknown) => {
+  /** 单次 Word 导出与多节报告允许写入的目标目录（与旧实现一致） */
+  function docxSaveDirs(): string[] {
+    return [
+      app.getPath('userData'), app.getPath('documents'), app.getPath('desktop'),
+      app.getPath('temp'), app.getPath('downloads')
+    ]
+  }
+
+  /**
+   * 共用的 officecli 批量导出执行器（单次导出与 T53 多节报告走同一条路径）：
+   *   mkdtemp → prepareCommands(tempDir)（报告在此写 image-N.png）→ commands.json
+   *   → create → batch --input … --json --stop-on-error → close → copy 到目标
+   *   → finally: close（失败时兜底释放常驻句柄）+ 删除临时目录。
+   *
+   * 行为与重构前 generateDocx 的流程逐条一致：仍是 3 个子进程（create / batch / close）、
+   * 只调用一次 batch、错误文案不变。deadline 由调用方在进入 handler 时开始计时（DOCX_EXPORT_DEADLINE_MS）。
+   */
+  async function runDocxBatch(
+    cli: string,
+    safeSavePath: string,
+    deadline: number,
+    prepareCommands: (tempDir: string) => OfficecliBatchCommand[] | Promise<OfficecliBatchCommand[]>
+  ): Promise<{ warnings: string[] }> {
+    const remaining = () => Math.max(5000, deadline - Date.now())
     let tempDir = ''
     let docxPath = ''
-    let cli = ''
-    const deadline = Date.now() + DOCX_EXPORT_DEADLINE_MS
-    const remaining = () => Math.max(5000, deadline - Date.now())
-
     try {
-      cli = await detectOfficeCli()
-      if (!cli) return { success: false, error: OFFICECLI_MISSING_MESSAGE }
-
-      // 输入校验（tables 必须是数组、行列上限、cols = max(headers, 最长行)）
-      const payload = validateDocxPayload(data)
-
-      // B3: savePath 路径校验
-      const safeSavePath = validateFilePath(payload.savePath, [
-        app.getPath('userData'), app.getPath('documents'), app.getPath('desktop'),
-        app.getPath('temp'), app.getPath('downloads')
-      ])
-
       tempDir = await mkdtemp(join(tmpdir(), 'rwb-docx-'))
       docxPath = join(tempDir, 'report.docx')
 
-      const plan = planDocxExport(payload)
+      const commands = await prepareCommands(tempDir)
       const commandsPath = join(tempDir, 'commands.json')
-      await writeFile(commandsPath, JSON.stringify(plan.commands), 'utf-8')
+      await writeFile(commandsPath, JSON.stringify(commands), 'utf-8')
 
       // 1. 创建 docx（空文档）
       await execFileAsync(cli, ['create', docxPath], { timeout: remaining() })
@@ -1139,17 +1154,7 @@ cat(paste(installed, collapse = ","))`
       // 4. 复制到目标
       await copyFile(docxPath, safeSavePath)
 
-      return {
-        success: true,
-        path: safeSavePath,
-        tableCount: payload.tables.length,
-        commandCount: plan.commandCount,
-        processCount: plan.processCount,
-        warnings: envelope.warnings
-      }
-    } catch (error: unknown) {
-      const err = error as { message?: string; stderr?: string }
-      return { success: false, error: err.stderr?.trim() || err.message || '生成失败' }
+      return { warnings: envelope.warnings }
     } finally {
       // **close 必须在 finally**：失败的 set 会让常驻 officecli 继续持有 report.docx，
       // 旧代码的 `rm(...).catch(()=>{})` 于是静默泄漏进程 + 临时目录。
@@ -1159,6 +1164,85 @@ cat(paste(installed, collapse = ","))`
       if (tempDir) {
         await rm(tempDir, { recursive: true, force: true }).catch(() => {})
       }
+    }
+  }
+
+  ipcMain.handle('officecli:generateDocx', async (_event, data: unknown) => {
+    const deadline = Date.now() + DOCX_EXPORT_DEADLINE_MS
+    try {
+      const cli = await detectOfficeCli()
+      if (!cli) return { success: false, error: OFFICECLI_MISSING_MESSAGE }
+
+      // 输入校验（tables 必须是数组、行列上限、cols = max(headers, 最长行)）
+      const payload = validateDocxPayload(data)
+
+      // B3: savePath 路径校验
+      const safeSavePath = validateFilePath(payload.savePath, docxSaveDirs())
+
+      const plan = planDocxExport(payload)
+      const { warnings } = await runDocxBatch(cli, safeSavePath, deadline, () => plan.commands)
+
+      return {
+        success: true,
+        path: safeSavePath,
+        tableCount: payload.tables.length,
+        commandCount: plan.commandCount,
+        processCount: plan.processCount,
+        warnings
+      }
+    } catch (error: unknown) {
+      const err = error as { message?: string; stderr?: string }
+      return { success: false, error: err.stderr?.trim() || err.message || '生成失败' }
+    }
+  })
+
+  /**
+   * T53 多节报告：多分析 → 一份 Word（含图片）。
+   *
+   * 与单次导出共用 detectOfficeCli / validateFilePath / runDocxBatch（create → batch → close → copy
+   * → finally cleanup），差别只在：
+   *   - 入参校验用 `validateReportPayload`（sections 1..30；图片为 PNG data URL，≤ 8MB/张、≤ 30 张）；
+   *   - 图片在本次临时目录里落盘为 `image-1.png …`，`imagePaths` 按 flatten 顺序交给
+   *     `planReportExport` → `buildReportBatchCommands`（图片锚点 / 跨节表序号在那里计算）；
+   *   - 返回额外带 sectionCount / tableCount / imageCount。
+   */
+  ipcMain.handle('officecli:generateReport', async (_event, data: unknown): Promise<DocxReportResult> => {
+    const deadline = Date.now() + DOCX_EXPORT_DEADLINE_MS
+    try {
+      const cli = await detectOfficeCli()
+      if (!cli) return { success: false, error: OFFICECLI_MISSING_MESSAGE }
+
+      const payload = validateReportPayload(data)
+      const safeSavePath = validateFilePath(payload.savePath, docxSaveDirs())
+      const flatImages = flattenReportImages(payload)
+
+      let plan: DocxExportPlan = { commandCount: 0, processCount: 3, commands: [] }
+      const { warnings } = await runDocxBatch(cli, safeSavePath, deadline, async (tempDir) => {
+        // 图片解码为 Buffer 写进本次导出的临时目录（不落用户目录）；顺序 = flattenReportImages
+        const imagePaths: string[] = []
+        for (let i = 0; i < flatImages.length; i++) {
+          const imagePath = join(tempDir, `image-${i + 1}.png`)
+          // 已通过 validateReportPayload；这里按同一纯函数再解码一次只为拿到字节写盘
+          await writeFile(imagePath, decodePngDataUrl(flatImages[i].dataUrl, `第 ${i + 1} 张图`))
+          imagePaths.push(imagePath)
+        }
+        plan = planReportExport(payload, imagePaths)
+        return plan.commands
+      })
+
+      return {
+        success: true,
+        path: safeSavePath,
+        sectionCount: payload.sections.length,
+        tableCount: countReportTables(payload),
+        imageCount: flatImages.length,
+        commandCount: plan.commandCount,
+        processCount: plan.processCount,
+        warnings
+      }
+    } catch (error: unknown) {
+      const err = error as { message?: string; stderr?: string }
+      return { success: false, error: err.stderr?.trim() || err.message || '报告生成失败' }
     }
   })
 

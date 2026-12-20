@@ -39,6 +39,128 @@ export interface TableData {
   note?: string
 }
 
+
+/**
+ * 解析器文案翻译函数（由调用方注入）。
+ *
+ * `key` 为 `parser.*` 命名空间下的 locale 键；`params` 用于 `{name}` 占位符插值。
+ * 典型调用：`parseROutput(out, (key, params) => i18n.t(key, params))`。
+ * 不传 translator 时解析器回退到内置中文模板，旧调用方与既有测试的输出逐字不变。
+ */
+export type ParserTranslator = (key: string, params?: Record<string, unknown>) => string
+
+/**
+ * 当前同步解析过程使用的 translator。
+ *
+ * `parseROutput` 是同步函数：用模块级变量 + try/finally 即可保证本次调用期间的
+ * 所有 helper（含 `collectDiagnostics`）读到同一个 translator，并在结束或抛错后
+ * 一定恢复（先保存旧值，因此支持嵌套调用）。
+ * 刻意不直接 import i18n：resultParser 被大量纯逻辑测试与主进程侧代码引用，
+ * 解析层不应依赖 React/i18next 运行时。
+ */
+let activeTranslator: ParserTranslator | null = null
+
+/** 无 translator 时按 `{name}` 占位符还原内置中文模板。 */
+function interpolateZh(template: string, params?: Record<string, unknown>): string {
+  if (!params) return template
+  return template.replace(/\{(\w+)\}/g, (whole, name: string) => {
+    const v = params[name]
+    return v === undefined || v === null ? whole : String(v)
+  })
+}
+
+/**
+ * 解析器取词统一入口：有 translator 时查 locale；否则回退到内置中文 `zh` 模板。
+ * `zh` 必须与 zh-CN.json 中对应键的值逐字一致（由 resultParser-i18n.test.ts 校验）。
+ */
+function tt(key: string, zh: string, params?: Record<string, unknown>): string {
+  if (activeTranslator) return activeTranslator(key, params)
+  return interpolateZh(zh, params)
+}
+
+/** 逐格翻译表头：key 为 `parser.table.<table>.headers.<i>`，zh 为内置中文回退。 */
+function ttHeaders(base: string, zh: readonly string[]): string[] {
+  return zh.map((h, i) => tt(`${base}.headers.${i}`, h))
+}
+
+/** 固定枚举值的可选翻译：已知枚举走 locale，未知值原样透传（R 自由文本不猜译）。 */
+function ttEnum(raw: string, keys: Record<string, string>): string {
+  const key = keys[raw]
+  return key ? tt(key, raw) : raw
+}
+
+/** R 端 `是` / `否` 型字段的展示翻译（保留原始值用于逻辑判断）。 */
+function yesNoText(raw: string): string {
+  if (raw === '是') return tt('parser.value.yes', '是')
+  if (raw === '否') return tt('parser.value.no', '否')
+  return raw
+}
+
+/** 表注里反复出现的显著性片段（由调用方拼进整句模板，见各 table.note 键）。 */
+type SignificanceKind = 'difference' | 'paired' | 'anova' | 'association' | 'correlation'
+
+const SIGNIFICANCE_PHRASES: Record<
+  SignificanceKind,
+  { pos: readonly [string, string]; neg: readonly [string, string] }
+> = {
+  difference: {
+    pos: ['parser.significance.difference', 'p < 0.05，差异显著。'],
+    neg: ['parser.significance.noDifference', 'p ≥ 0.05，差异不显著。']
+  },
+  paired: {
+    pos: ['parser.significance.pairedDifference', 'p < 0.05，两次测量差异显著。'],
+    neg: ['parser.significance.noPairedDifference', 'p ≥ 0.05，两次测量差异不显著。']
+  },
+  anova: {
+    pos: ['parser.significance.anovaDifference', 'p < 0.05，组间差异显著。'],
+    neg: ['parser.significance.noAnovaDifference', 'p ≥ 0.05，组间差异不显著。']
+  },
+  association: {
+    pos: ['parser.significance.association', 'p < 0.05，关联显著。'],
+    neg: ['parser.significance.noAssociation', 'p ≥ 0.05，关联不显著。']
+  },
+  correlation: {
+    pos: ['parser.significance.correlation', 'p < 0.05，相关显著。'],
+    neg: ['parser.significance.noCorrelation', 'p ≥ 0.05，相关不显著。']
+  }
+}
+
+function significancePhrase(kind: SignificanceKind, p: { value: number | null }): string {
+  const pair = SIGNIFICANCE_PHRASES[kind]
+  const [key, zh] = p.value !== null && p.value < 0.05 ? pair.pos : pair.neg
+  return tt(key, zh)
+}
+
+/** R 端固定枚举/标签的展示映射；未知自由文本原样透传。 */
+const CVI_VERDICT_KEYS: Record<string, string> = {
+  优秀: 'parser.cvi.verdict.excellent',
+  良好: 'parser.cvi.verdict.good',
+  尚可: 'parser.cvi.verdict.fair',
+  需修改: 'parser.cvi.verdict.revise'
+}
+
+const JN_REGION_KEYS: Record<string, string> = {
+  显著: 'parser.mod.jn.significant',
+  '单边界（另一侧全显著）': 'parser.mod.jn.oneBoundary',
+  '显著（低于下界）': 'parser.mod.jn.belowLower',
+  '显著（高于上界）': 'parser.mod.jn.aboveUpper',
+  '显著（区间内）': 'parser.mod.jn.within',
+  全范围显著: 'parser.mod.jn.fullRange'
+}
+
+const ANOVA_SOURCE_KEYS: Record<string, string> = {
+  组间: 'parser.value.anovaSource.between',
+  组内: 'parser.value.anovaSource.within',
+  总计: 'parser.value.anovaSource.total'
+}
+
+const NORM_CONCLUSION_KEYS: Record<string, string> = {
+  拒绝正态性假设: 'parser.value.normality.rejected',
+  未拒绝正态性假设: 'parser.value.normality.notRejected',
+  样本量不足: 'parser.value.normality.insufficient',
+  '样本量超过 5000，Shapiro-Wilk 不适用': 'parser.value.normality.tooLarge'
+}
+
 /**
  * 从 `key|field|field` 行中取字段。
  *
@@ -218,8 +340,10 @@ function collectDiagnostics(output: string): Diagnostic[] {
     const p = pPair(f[2], f[3])
     out.push({
       kind: 'assumption',
-      label: `${f[1]} 方差齐性检验`,
-      value: p.value === null ? '无法计算' : p.display
+      label: tt('parser.diag.assumption.varianceHomogeneity', '{method} 方差齐性检验', {
+        method: f[1] ?? ''
+      }),
+      value: p.value === null ? tt('parser.value.notComputable', '无法计算') : p.display
     })
   }
   for (const line of tagged(output, 'EFFECT')) {
@@ -228,23 +352,47 @@ function collectDiagnostics(output: string): Diagnostic[] {
     out.push({ kind: 'effect', label: labelMap[f[1]] ?? f[1], value: f[2] ?? '' })
   }
   for (const line of tagged(output, 'METHOD')) {
-    out.push({ kind: 'method', label: '检验方法', value: fields(line)[1] ?? '' })
+    out.push({
+      kind: 'method',
+      label: tt('parser.diag.method.label', '检验方法'),
+      value: fields(line)[1] ?? ''
+    })
   }
   for (const line of tagged(output, 'REVERSED')) {
-    out.push({ kind: 'note', label: '已反向计分的项目', value: fields(line)[1] ?? '' })
+    out.push({
+      kind: 'note',
+      label: tt('parser.diag.reversed.label', '已反向计分的项目'),
+      value: fields(line)[1] ?? ''
+    })
   }
   for (const line of tagged(output, 'RESID_NORMAL')) {
     const f = fields(line)
-    out.push({ kind: 'assumption', label: '残差正态性 (Shapiro-Wilk)', value: f[1] ?? '' })
+    out.push({
+      kind: 'assumption',
+      label: tt('parser.diag.residNormality.label', '残差正态性 (Shapiro-Wilk)'),
+      value: f[1] ?? ''
+    })
   }
   for (const line of tagged(output, 'MU_IN_CI')) {
-    out.push({ kind: 'note', label: '检验值落在 95% CI 内', value: fields(line)[1] ?? '' })
+    out.push({
+      kind: 'note',
+      label: tt('parser.diag.muInCi.label', '检验值落在 95% CI 内'),
+      value: yesNoText(fields(line)[1] ?? '')
+    })
   }
   for (const line of tagged(output, 'WARN_EXPECTED')) {
-    out.push({ kind: 'warning', label: '卡方适用性', value: fields(line)[1] ?? '' })
+    out.push({
+      kind: 'warning',
+      label: tt('parser.diag.chiSquareApplicability.label', '卡方适用性'),
+      value: fields(line)[1] ?? ''
+    })
   }
   for (const line of tagged(output, 'NOTE_DROPPED')) {
-    out.push({ kind: 'warning', label: '缺失值处理', value: fields(line)[1] ?? '' })
+    out.push({
+      kind: 'warning',
+      label: tt('parser.diag.missingHandling.label', '缺失值处理'),
+      value: fields(line)[1] ?? ''
+    })
   }
   // ── 数据质量警告（v0.3.3 / D02+D03）──
   // R 端 r_quality_check_all 输出的 DQ_WARN|变量|类型|计数|详情 行。
@@ -262,40 +410,72 @@ function collectDiagnostics(output: string): Diagnostic[] {
       high_missing: '高缺失',
       constant: '常量列'
     }
+    const kindName = kindLabel[kind]
+    const kindText = kindName ? tt(`parser.diag.dataQuality.kind.${kind}`, kindName) : ''
+    const kindSuffix = kindText
+      ? tt('parser.diag.dataQuality.kindSuffix', '（{kind}）', { kind: kindText })
+      : ''
+    const detailText = detail ? tt('parser.diag.dataQuality.detail', ' — {detail}', { detail }) : ''
     out.push({
       kind: 'warning',
-      label: `数据质量${kindLabel[kind] ? `（${kindLabel[kind]}）` : ''}：${col}`,
-      value: `${count} 处${detail ? ` — ${detail}` : ''}`
+      label: tt('parser.diag.dataQuality.label', '数据质量{kind}：{column}', {
+        kind: kindSuffix,
+        column: col
+      }),
+      value: tt('parser.diag.dataQuality.value', '{count} 处{detail}', {
+        count,
+        detail: detailText
+      })
     })
   }
   // EFA 的前提诊断：KMO 与 Bartlett 决定"能不能做因子分析"
   for (const line of tagged(output, 'KMO')) {
     const v = fields(line)[1] ?? ''
-    out.push({ kind: 'assumption', label: 'KMO 取样适切性', value: v })
+    out.push({
+      kind: 'assumption',
+      label: tt('parser.diag.kmo.label', 'KMO 取样适切性'),
+      value: v
+    })
   }
   for (const line of tagged(output, 'BARTLETT')) {
     const f = fields(line)
     const p = pPair(f[3], f[4])
     out.push({
       kind: 'assumption',
-      label: 'Bartlett 球形检验',
+      label: tt('parser.diag.bartlett.label', 'Bartlett 球形检验'),
       value: p.display || (f[3] ?? '')
     })
   }
   for (const line of tagged(output, 'NFACTOR')) {
-    out.push({ kind: 'note', label: '抽取因子数', value: fields(line)[1] ?? '' })
+    out.push({
+      kind: 'note',
+      label: tt('parser.diag.nFactor.label', '抽取因子数'),
+      value: fields(line)[1] ?? ''
+    })
   }
   // 以下为 v0.3.1 效度线专有诊断。
   // CFA 的 CFA_NOTE 与 CVI 的 CVI_NOTE 都是自由文本（Heywood 案例、样本量提示、
   // 专家数偏少等），直接透传为 warning：它们本身就代表"结果需谨慎对待"。
   for (const line of tagged(output, 'CFA_NOTE')) {
-    out.push({ kind: 'warning', label: 'CFA 提示', value: fields(line).slice(1).join('|') })
+    out.push({
+      kind: 'warning',
+      label: tt('parser.diag.cfaNote.label', 'CFA 提示'),
+      value: fields(line).slice(1).join('|')
+    })
   }
   for (const line of tagged(output, 'CVI_NOTE')) {
-    out.push({ kind: 'warning', label: 'CVI 提示', value: fields(line).slice(1).join('|') })
+    out.push({
+      kind: 'warning',
+      label: tt('parser.diag.cviNote.label', 'CVI 提示'),
+      value: fields(line).slice(1).join('|')
+    })
   }
   for (const line of tagged(output, 'HARMAN_NOTE')) {
-    out.push({ kind: 'note', label: 'Harman 检验提示', value: fields(line).slice(1).join('|') })
+    out.push({
+      kind: 'note',
+      label: tt('parser.diag.harmanNote.label', 'Harman 检验提示'),
+      value: fields(line).slice(1).join('|')
+    })
   }
   appendGenericWarnings(output, out)
   return out
@@ -370,8 +550,18 @@ function appendGenericWarnings(output: string, out: Diagnostic[]): void {
   }
 }
 
-/** 解析 R 输出 */
-export function parseROutput(output: string): ParsedAnalysis {
+/** 解析 R 输出（可选注入 translator；不传时输出与历史版本逐字一致的中文） */
+export function parseROutput(output: string, translator?: ParserTranslator): ParsedAnalysis {
+  const prevTranslator = activeTranslator
+  activeTranslator = translator ?? null
+  try {
+    return parseROutputInner(output)
+  } finally {
+    activeTranslator = prevTranslator
+  }
+}
+
+function parseROutputInner(output: string): ParsedAnalysis {
   const type = detectAnalysisType(output)
   const tables: TableData[] = []
   const keyValues: Record<string, string | number> = {}
@@ -499,10 +689,22 @@ function parseDescriptive(output: string, tables: TableData[], kv: Record<string
 
   if (rows.length > 0) {
     tables.push({
-      title: '表1  描述性统计结果',
-      headers: ['变量', 'N', 'M', 'SD', 'Min', 'Max', 'Median', '缺失'],
+      title: tt('parser.table.descriptive.title', '表{index}  描述性统计结果', { index: 1 }),
+      headers: ttHeaders('parser.table.descriptive', [
+        '变量',
+        'N',
+        'M',
+        'SD',
+        'Min',
+        'Max',
+        'Median',
+        '缺失'
+      ]),
       rows,
-      note: '注：M = 均值，SD = 标准差，N = 有效样本量，缺失 = 缺失值个数。'
+      note: tt(
+        'parser.table.descriptive.note',
+        '注：M = 均值，SD = 标准差，N = 有效样本量，缺失 = 缺失值个数。'
+      )
     })
     kv['变量数'] = rows.length
     kv['样本量'] = totalN
@@ -518,10 +720,12 @@ function parseTTestIndependent(output: string, tables: TableData[], kv: Record<s
   }
   if (groupRows.length > 0) {
     tables.push({
-      title: '表1  各组描述统计',
-      headers: ['组别', 'N', 'M', 'SD'],
+      title: tt('parser.table.ttestIndependent.groups.title', '表{index}  各组描述统计', {
+        index: 1
+      }),
+      headers: ttHeaders('parser.table.ttestIndependent.groups', ['组别', 'N', 'M', 'SD']),
       rows: groupRows,
-      note: '注：M = 均值，SD = 标准差。'
+      note: tt('parser.table.ttestIndependent.groups.note', '注：M = 均值，SD = 标准差。')
     })
   }
 
@@ -535,8 +739,18 @@ function parseTTestIndependent(output: string, tables: TableData[], kv: Record<s
     // v0.2.7 修复：均值差曾误取 f[6]（=CI下限），导致表里显示 "-11.2805"
     // 而 keyValues['均值差'] 用的是正确的 f[5]（-7.2449）——表与值互相矛盾。
     tables.push({
-      title: `表${tables.length + 1}  独立样本 t 检验结果`,
-      headers: ['t', 'df', 'p', '均值差', '95% CI 下限', '95% CI 上限', "Cohen's d"],
+      title: tt('parser.table.ttestIndependent.result.title', '表{index}  独立样本 t 检验结果', {
+        index: tables.length + 1
+      }),
+      headers: ttHeaders('parser.table.ttestIndependent.result', [
+        't',
+        'df',
+        'p',
+        '均值差',
+        '95% CI 下限',
+        '95% CI 上限',
+        "Cohen's d"
+      ]),
       rows: [[
         toNum(f[1]) ?? '—',
         toNum(f[2]) ?? '—',
@@ -546,7 +760,9 @@ function parseTTestIndependent(output: string, tables: TableData[], kv: Record<s
         toNum(f[7]) ?? '—',
         toNum(f[8]) ?? '—'
       ]],
-      note: `注：${p.value !== null && p.value < 0.05 ? 'p < 0.05，差异显著。' : 'p ≥ 0.05，差异不显著。'}`
+      note: tt('parser.table.ttestIndependent.result.note', '注：{significance}', {
+        significance: significancePhrase('difference', p)
+      })
     })
     kv['t'] = toNum(f[1]) ?? 0
     kv['df'] = toNum(f[2]) ?? 0
@@ -573,10 +789,16 @@ function parseTTestPaired(output: string, tables: TableData[], kv: Record<string
   if (pairs) {
     const f = fields(pairs)
     tables.push({
-      title: '表1  配对描述统计',
-      headers: ['变量1', '变量2', '配对 N', '差值均值', '差值 SD'],
+      title: tt('parser.table.ttestPaired.pairs.title', '表{index}  配对描述统计', { index: 1 }),
+      headers: ttHeaders('parser.table.ttestPaired.pairs', [
+        '变量1',
+        '变量2',
+        '配对 N',
+        '差值均值',
+        '差值 SD'
+      ]),
       rows: [[f[1], f[2], toNum(f[3]) ?? '—', toNum(f[4]) ?? '—', toNum(f[5]) ?? '—']],
-      note: '注：差值为「变量1 − 变量2」。'
+      note: tt('parser.table.ttestPaired.pairs.note', '注：差值为「变量1 − 变量2」。')
     })
     kv['配对N'] = toNum(f[3]) ?? 0
     kv['差值均值'] = toNum(f[4]) ?? 0
@@ -587,8 +809,18 @@ function parseTTestPaired(output: string, tables: TableData[], kv: Record<string
     const f = fields(res)
     const p = pPair(f[3], f[4])
     tables.push({
-      title: `表${tables.length + 1}  配对样本 t 检验结果`,
-      headers: ['t', 'df', 'p', '均值差', '95% CI 下限', '95% CI 上限', "Cohen's dz"],
+      title: tt('parser.table.ttestPaired.result.title', '表{index}  配对样本 t 检验结果', {
+        index: tables.length + 1
+      }),
+      headers: ttHeaders('parser.table.ttestPaired.result', [
+        't',
+        'df',
+        'p',
+        '均值差',
+        '95% CI 下限',
+        '95% CI 上限',
+        "Cohen's dz"
+      ]),
       rows: [[
         toNum(f[1]) ?? '—',
         toNum(f[2]) ?? '—',
@@ -598,7 +830,9 @@ function parseTTestPaired(output: string, tables: TableData[], kv: Record<string
         toNum(f[7]) ?? '—',
         toNum(f[8]) ?? '—'
       ]],
-      note: `注：${p.value !== null && p.value < 0.05 ? 'p < 0.05，两次测量差异显著。' : 'p ≥ 0.05，两次测量差异不显著。'}`
+      note: tt('parser.table.ttestPaired.result.note', '注：{significance}', {
+        significance: significancePhrase('paired', p)
+      })
     })
     kv['t'] = toNum(f[1]) ?? 0
     kv['df'] = toNum(f[2]) ?? 0
@@ -618,10 +852,10 @@ function parseTTestOneSample(output: string, tables: TableData[], kv: Record<str
   if (desc) {
     const f = fields(desc)
     tables.push({
-      title: '表1  描述统计',
-      headers: ['变量', 'N', 'M', 'SD', '检验值 μ₀'],
+      title: tt('parser.table.ttestOne.desc.title', '表{index}  描述统计', { index: 1 }),
+      headers: ttHeaders('parser.table.ttestOne.desc', ['变量', 'N', 'M', 'SD', '检验值 μ₀']),
       rows: [[f[1], toNum(f[2]) ?? '—', toNum(f[3]) ?? '—', toNum(f[4]) ?? '—', toNum(f[5]) ?? '—']],
-      note: '注：M = 均值，SD = 标准差，μ₀ = 检验值。'
+      note: tt('parser.table.ttestOne.desc.note', '注：M = 均值，SD = 标准差，μ₀ = 检验值。')
     })
     kv['N'] = toNum(f[2]) ?? 0
     kv['M'] = toNum(f[3]) ?? 0
@@ -638,8 +872,17 @@ function parseTTestOneSample(output: string, tables: TableData[], kv: Record<str
     // v0.2.7 修复：CI下限曾误取 f[4]（=p原始值，显示成 0.9328），
     // Cohen's d 曾误取 f[6]（=CI上限，显示成 2.2636）。
     tables.push({
-      title: `表${tables.length + 1}  单样本 t 检验结果`,
-      headers: ['t', 'df', 'p', '95% CI 下限', '95% CI 上限', "Cohen's d"],
+      title: tt('parser.table.ttestOne.result.title', '表{index}  单样本 t 检验结果', {
+        index: tables.length + 1
+      }),
+      headers: ttHeaders('parser.table.ttestOne.result', [
+        't',
+        'df',
+        'p',
+        '95% CI 下限',
+        '95% CI 上限',
+        "Cohen's d"
+      ]),
       rows: [[
         toNum(f[1]) ?? '—',
         toNum(f[2]) ?? '—',
@@ -648,7 +891,9 @@ function parseTTestOneSample(output: string, tables: TableData[], kv: Record<str
         toNum(f[6]) ?? '—',
         toNum(f[7]) ?? '—'
       ]],
-      note: `注：${p.value !== null && p.value < 0.05 ? 'p < 0.05，差异显著。' : 'p ≥ 0.05，差异不显著。'}`
+      note: tt('parser.table.ttestOne.result.note', '注：{significance}', {
+        significance: significancePhrase('difference', p)
+      })
     })
     kv['t'] = toNum(f[1]) ?? 0
     kv['df'] = toNum(f[2]) ?? 0
@@ -669,10 +914,12 @@ function parseAnova(output: string, tables: TableData[], kv: Record<string, stri
   }
   if (groupRows.length > 0) {
     tables.push({
-      title: '表1  各组描述统计',
-      headers: ['组别', 'N', 'M', 'SD'],
+      title: tt('parser.table.anova.groups.title', '表{index}  各组描述统计', {
+        index: 1
+      }),
+      headers: ttHeaders('parser.table.anova.groups', ['组别', 'N', 'M', 'SD']),
       rows: groupRows,
-      note: '注：M = 均值，SD = 标准差。'
+      note: tt('parser.table.anova.groups.note', '注：M = 均值，SD = 标准差。')
     })
   }
 
@@ -681,7 +928,7 @@ function parseAnova(output: string, tables: TableData[], kv: Record<string, stri
     const f = fields(line)
     // ANOVA_ROW|source|df|ss|ms|F|p_display|p_raw
     anovaRows.push([
-      f[1],
+      ttEnum(f[1] ?? '', ANOVA_SOURCE_KEYS),
       toNum(f[2]) ?? '—',
       toNum(f[3]) ?? '—',
       toNum(f[4]) ?? '—',
@@ -695,10 +942,14 @@ function parseAnova(output: string, tables: TableData[], kv: Record<string, stri
     // 优先使用原始数值（fmt_p 的 "< 0.001" 只有边界值，会丢失真实精度如 1e-31）
     const p = pPair(f[6], f[7])
     tables.push({
-      title: `表${tables.length + 1}  单因素方差分析结果`,
-      headers: ['变异来源', 'Df', 'SS', 'MS', 'F', 'p'],
+      title: tt('parser.table.anova.result.title', '表{index}  单因素方差分析结果', {
+        index: tables.length + 1
+      }),
+      headers: ttHeaders('parser.table.anova.result', ['变异来源', 'Df', 'SS', 'MS', 'F', 'p']),
       rows: anovaRows,
-      note: `注：η² 为效应量；${p.value !== null && p.value < 0.05 ? 'p < 0.05，组间差异显著。' : 'p ≥ 0.05，组间差异不显著。'}`
+      note: tt('parser.table.anova.result.note', '注：η² 为效应量；{significance}', {
+        significance: significancePhrase('anova', p)
+      })
     })
     kv['F'] = toNum(f[5]) ?? 0
     if (p.value !== null) kv['p'] = p.value
@@ -720,10 +971,12 @@ function parseAnova(output: string, tables: TableData[], kv: Record<string, stri
   }
   if (posthoc.length > 0) {
     tables.push({
-      title: `表${tables.length + 1}  事后多重比较 (Tukey HSD)`,
-      headers: ['比较组', '差值', 'CI 下限', 'CI 上限', 'p'],
+      title: tt('parser.table.anova.posthoc.title', '表{index}  事后多重比较 (Tukey HSD)', {
+        index: tables.length + 1
+      }),
+      headers: ttHeaders('parser.table.anova.posthoc', ['比较组', '差值', 'CI 下限', 'CI 上限', 'p']),
       rows: posthoc,
-      note: '注：Tukey HSD 已校正多重比较。'
+      note: tt('parser.table.anova.posthoc.note', '注：Tukey HSD 已校正多重比较。')
     })
   }
 
@@ -738,10 +991,12 @@ function parseChiSquare(output: string, tables: TableData[], kv: Record<string, 
     const f = fields(res)
     const p = pPair(f[3], f[4])
     tables.push({
-      title: '表1  卡方检验结果',
-      headers: ['χ²', 'df', 'p', "Cramér's V"],
+      title: tt('parser.table.chisquare.result.title', '表{index}  卡方检验结果', { index: 1 }),
+      headers: ttHeaders('parser.table.chisquare.result', ['χ²', 'df', 'p', "Cramér's V"]),
       rows: [[toNum(f[1]) ?? '—', toNum(f[2]) ?? '—', p.display || '—', toNum(f[4]) ?? '—']],
-      note: `注：${p.value !== null && p.value < 0.05 ? 'p < 0.05，关联显著。' : 'p ≥ 0.05，关联不显著。'}`
+      note: tt('parser.table.chisquare.result.note', '注：{significance}', {
+        significance: significancePhrase('association', p)
+      })
     })
     kv['chi2'] = toNum(f[1]) ?? 0
     kv['df'] = toNum(f[2]) ?? 0
@@ -777,16 +1032,21 @@ function parseNormality(output: string, tables: TableData[], kv: Record<string, 
       p.value !== null ? p.display : f[4] || '—',
       toNum(f[6]) ?? '—',
       toNum(f[7]) ?? '—',
-      f[8] ?? ''
+      ttEnum(f[8] ?? '', NORM_CONCLUSION_KEYS)
     ])
     if ((f[8] ?? '').includes('拒绝')) nonNormal++
   }
   if (rows.length > 0) {
     tables.push({
-      title: '表1  正态性检验结果 (Shapiro-Wilk)',
-      headers: ['变量', 'N', 'W', 'p', '偏度', '峰度', '结论'],
+      title: tt('parser.table.normality.result.title', '表{index}  正态性检验结果 (Shapiro-Wilk)', {
+        index: 1
+      }),
+      headers: ttHeaders('parser.table.normality.result', ['变量', 'N', 'W', 'p', '偏度', '峰度', '结论']),
       rows,
-      note: '注：p ≥ 0.05 表示未拒绝正态性假设（不等于「数据正态」）；小样本时检验功效较低，大样本时对微小偏离敏感。'
+      note: tt(
+        'parser.table.normality.result.note',
+        '注：p ≥ 0.05 表示未拒绝正态性假设（不等于「数据正态」）；小样本时检验功效较低，大样本时对微小偏离敏感。'
+      )
     })
     kv['变量数'] = rows.length
     kv['非正态变量数'] = nonNormal
@@ -808,10 +1068,17 @@ function parseNonparametric(output: string, tables: TableData[], kv: Record<stri
   }
   if (groupRows.length > 0) {
     tables.push({
-      title: '表1  各组描述统计（中位数与四分位）',
-      headers: ['组别', 'N', '中位数', 'Q1', 'Q3'],
+      title: tt(
+        'parser.table.nonparametric.groups.title',
+        '表{index}  各组描述统计（中位数与四分位）',
+        { index: 1 }
+      ),
+      headers: ttHeaders('parser.table.nonparametric.groups', ['组别', 'N', '中位数', 'Q1', 'Q3']),
       rows: groupRows,
-      note: '注：非参数检验报告中位数与四分位数，而非均值与标准差。'
+      note: tt(
+        'parser.table.nonparametric.groups.note',
+        '注：非参数检验报告中位数与四分位数，而非均值与标准差。'
+      )
     })
   }
 
@@ -820,10 +1087,14 @@ function parseNonparametric(output: string, tables: TableData[], kv: Record<stri
     const f = fields(res)
     const p = pPair(f[3], f[4])
     tables.push({
-      title: `表${tables.length + 1}  Mann-Whitney U 检验结果`,
-      headers: ['U', 'p', '秩二列相关 r'],
+      title: tt('parser.table.nonparametric.result.title', '表{index}  Mann-Whitney U 检验结果', {
+        index: tables.length + 1
+      }),
+      headers: ttHeaders('parser.table.nonparametric.result', ['U', 'p', '秩二列相关 r']),
       rows: [[toNum(f[1]) ?? '—', p.display || '—', toNum(f[3]) ?? '—']],
-      note: `注：${p.value !== null && p.value < 0.05 ? 'p < 0.05，差异显著。' : 'p ≥ 0.05，差异不显著。'}`
+      note: tt('parser.table.nonparametric.result.note', '注：{significance}', {
+        significance: significancePhrase('difference', p)
+      })
     })
     kv['U'] = toNum(f[1]) ?? 0
     if (p.value !== null) kv['p'] = p.value
@@ -862,10 +1133,16 @@ function parseFrequency(output: string, tables: TableData[], kv: Record<string, 
     idx++
     const h = heads[varName]
     tables.push({
-      title: `表${idx}  频数统计：${varName}`,
-      headers: ['类别', '频数', '占有效值 %', '占总数 %'],
+      title: tt('parser.table.frequency.table.title', '表{index}  频数统计：{variable}', {
+        index: idx,
+        variable: varName
+      }),
+      headers: ttHeaders('parser.table.frequency.table', ['类别', '频数', '占有效值 %', '占总数 %']),
       rows,
-      note: `注：有效值 N = ${h?.valid ?? '—'}，缺失 = ${h?.missing ?? '—'}。`
+      note: tt('parser.table.frequency.table.note', '注：有效值 N = {valid}，缺失 = {missing}。', {
+        valid: h?.valid ?? '—',
+        missing: h?.missing ?? '—'
+      })
     })
     kv[`${varName}_有效N`] = h?.valid ?? 0
     kv[`${varName}_缺失`] = h?.missing ?? 0
@@ -891,10 +1168,10 @@ function parseSummaryBy(output: string, tables: TableData[], kv: Record<string, 
   }
   if (rows.length > 0) {
     tables.push({
-      title: '表1  分组描述统计',
-      headers: ['组别', 'N', 'M', 'SD', 'Median', 'Min', 'Max'],
+      title: tt('parser.table.summaryBy.result.title', '表{index}  分组描述统计', { index: 1 }),
+      headers: ttHeaders('parser.table.summaryBy.result', ['组别', 'N', 'M', 'SD', 'Median', 'Min', 'Max']),
       rows,
-      note: '注：M = 均值，SD = 标准差。'
+      note: tt('parser.table.summaryBy.result.note', '注：M = 均值，SD = 标准差。')
     })
   }
   const total = firstTagged(output, 'TOTAL')
@@ -923,8 +1200,14 @@ function parseCorrelation(output: string, tables: TableData[], kv: Record<string
     const ci = firstTagged(output, 'CI_COR')
     const ciF = ci ? fields(ci) : null
     tables.push({
-      title: '表1  相关分析结果',
-      headers: [estimateName, 'p', 'N', '95% CI 下限', '95% CI 上限'],
+      title: tt('parser.table.correlation.result.title', '表{index}  相关分析结果', { index: 1 }),
+      headers: [
+        tt('parser.table.correlation.result.headers.0', '{estimate}', { estimate: estimateName }),
+        tt('parser.table.correlation.result.headers.1', 'p'),
+        tt('parser.table.correlation.result.headers.2', 'N'),
+        tt('parser.table.correlation.result.headers.3', '95% CI 下限'),
+        tt('parser.table.correlation.result.headers.4', '95% CI 上限')
+      ],
       rows: [[
         toNum(f[1]) ?? '—',
         p.display || '—',
@@ -932,7 +1215,14 @@ function parseCorrelation(output: string, tables: TableData[], kv: Record<string
         ciF ? toNum(ciF[1]) ?? '—' : '—',
         ciF ? toNum(ciF[2]) ?? '—' : '—'
       ]],
-      note: `注：${estimateName} 为 ${method === 'spearman' ? 'Spearman 等级' : 'Pearson 积差'}相关系数。${p.value !== null && p.value < 0.05 ? 'p < 0.05，相关显著。' : 'p ≥ 0.05，相关不显著。'}`
+      note: tt('parser.table.correlation.result.note', '注：{estimate} 为 {method}相关系数。{significance}', {
+        estimate: estimateName,
+        method:
+          method === 'spearman'
+            ? tt('parser.value.correlation.method.spearman', 'Spearman 等级')
+            : tt('parser.value.correlation.method.pearson', 'Pearson 积差'),
+        significance: significancePhrase('correlation', p)
+      })
     })
     kv[estimateName] = toNum(f[1]) ?? 0
     if (p.value !== null) kv['p'] = p.value
@@ -957,8 +1247,8 @@ function parseRegression(output: string, tables: TableData[], kv: Record<string,
     const f = fields(model)
     const p = pPair(f[4], f[5])
     tables.push({
-      title: '表1  回归模型摘要',
-      headers: ['R²', '调整 R²', 'F', 'p', '残差标准误'],
+      title: tt('parser.table.regression.model.title', '表{index}  回归模型摘要', { index: 1 }),
+      headers: ttHeaders('parser.table.regression.model', ['R²', '调整 R²', 'F', 'p', '残差标准误']),
       rows: [[
         toNum(f[1]) ?? '—',
         toNum(f[2]) ?? '—',
@@ -966,7 +1256,10 @@ function parseRegression(output: string, tables: TableData[], kv: Record<string,
         p.display || '—',
         toNum(f[6]) ?? '—'
       ]],
-      note: '注：R² = 决定系数，调整 R² 校正了自变量个数。'
+      note: tt(
+        'parser.table.regression.model.note',
+        '注：R² = 决定系数，调整 R² 校正了自变量个数。'
+      )
     })
     kv['R2'] = toNum(f[1]) ?? 0
     kv['adjR2'] = toNum(f[2]) ?? 0
@@ -1014,10 +1307,21 @@ function parseRegression(output: string, tables: TableData[], kv: Record<string,
   }
   if (coefRows.length > 0) {
     tables.push({
-      title: '表2  回归系数',
-      headers: ['变量', 'B', 'SE', 't', 'p', 'β', 'VIF'],
+      title: tt('parser.table.regression.coefficients.title', '表{index}  回归系数', { index: 2 }),
+      headers: ttHeaders('parser.table.regression.coefficients', [
+        '变量',
+        'B',
+        'SE',
+        't',
+        'p',
+        'β',
+        'VIF'
+      ]),
       rows: coefRows,
-      note: '注：B = 非标准化回归系数，β = 标准化回归系数，VIF > 10 提示存在严重共线性。'
+      note: tt(
+        'parser.table.regression.coefficients.note',
+        '注：B = 非标准化回归系数，β = 标准化回归系数，VIF > 10 提示存在严重共线性。'
+      )
     })
     kv['系数项数'] = coefRows.length
   }
@@ -1042,8 +1346,19 @@ function parseReliability(output: string, tables: TableData[], kv: Record<string
     const ciF = ci ? fields(ci) : null
     const itemF = items ? fields(items) : null
     tables.push({
-      title: "表1  信度分析结果 (Cronbach's α)",
-      headers: ['α', '标准化 α', '项目数', '有效样本', '95% CI 下限', '95% CI 上限'],
+      title: tt(
+        'parser.table.reliability.alpha.title',
+        "表{index}  信度分析结果 (Cronbach's α)",
+        { index: 1 }
+      ),
+      headers: ttHeaders('parser.table.reliability.alpha', [
+        'α',
+        '标准化 α',
+        '项目数',
+        '有效样本',
+        '95% CI 下限',
+        '95% CI 上限'
+      ]),
       rows: [[
         alpha === null ? '—' : alpha,
         alphaStd === null ? '—' : alphaStd,
@@ -1052,7 +1367,15 @@ function parseReliability(output: string, tables: TableData[], kv: Record<string
         ciF ? toNum(ciF[1]) ?? '—' : '—',
         ciF ? toNum(ciF[2]) ?? '—' : '—'
       ]],
-      note: `注：α ≥ 0.7 为可接受水平。${reversed ? `检测到需反向计分的项目（${fields(reversed)[1]}），已自动反向计分。` : ''}`
+      note: tt('parser.table.reliability.alpha.note', '注：α ≥ 0.7 为可接受水平。{reversed}', {
+        reversed: reversed
+          ? tt(
+              'parser.value.reliability.reversedNote',
+              '检测到需反向计分的项目（{items}），已自动反向计分。',
+              { items: fields(reversed)[1] ?? '' }
+            )
+          : ''
+      })
     })
     if (alpha !== null) kv['alpha'] = alpha
     if (alphaStd !== null) kv['alpha_standardized'] = alphaStd
@@ -1073,10 +1396,21 @@ function parseReliability(output: string, tables: TableData[], kv: Record<string
   }
   if (itemRows.length > 0) {
     tables.push({
-      title: `表${tables.length + 1}  项目分析（逐项删除）`,
-      headers: ['项目', 'M', 'SD', '校正后项总相关', '删除后 α'],
+      title: tt('parser.table.reliability.itemAnalysis.title', '表{index}  项目分析（逐项删除）', {
+        index: tables.length + 1
+      }),
+      headers: ttHeaders('parser.table.reliability.itemAnalysis', [
+        '项目',
+        'M',
+        'SD',
+        '校正后项总相关',
+        '删除后 α'
+      ]),
       rows: itemRows,
-      note: '注：项总相关 < 0.3 或删除后 α 明显上升的项目建议复核。'
+      note: tt(
+        'parser.table.reliability.itemAnalysis.note',
+        '注：项总相关 < 0.3 或删除后 α 明显上升的项目建议复核。'
+      )
     })
   }
 
@@ -1121,21 +1455,38 @@ function parseEfa(output: string, tables: TableData[], kv: Record<string, string
     const rows: (string | number)[][] = []
     if (kmo !== null) {
       const kmoDesc =
-        kmo >= 0.9 ? '极佳' : kmo >= 0.8 ? '适合' : kmo >= 0.7 ? '尚可' : kmo >= 0.6 ? '勉强' : '不适合'
-      rows.push(['KMO 取样适切性度量', fmtNum(kmo, 4), kmoDesc])
+        kmo >= 0.9
+          ? tt('parser.value.efa.kmo.excellent', '极佳')
+          : kmo >= 0.8
+            ? tt('parser.value.efa.kmo.good', '适合')
+            : kmo >= 0.7
+              ? tt('parser.value.efa.kmo.acceptable', '尚可')
+              : kmo >= 0.6
+                ? tt('parser.value.efa.kmo.marginal', '勉强')
+                : tt('parser.value.efa.kmo.unacceptable', '不适合')
+      rows.push([tt('parser.row.efa.kmo', 'KMO 取样适切性度量'), fmtNum(kmo, 4), kmoDesc])
     }
     if (bart) {
       const f = fields(bart)
       const p = pPair(f[3], f[4])
-      rows.push(['Bartlett 球形检验 χ²', toNum(f[1]) ?? '—', p.display || '—'])
-      rows.push(['Bartlett 自由度 df', toNum(f[2]) ?? '—', ''])
+      rows.push([
+        tt('parser.row.efa.bartlettChi2', 'Bartlett 球形检验 χ²'),
+        toNum(f[1]) ?? '—',
+        p.display || '—'
+      ])
+      rows.push([tt('parser.row.efa.bartlettDf', 'Bartlett 自由度 df'), toNum(f[2]) ?? '—', ''])
     }
     if (rows.length > 0) {
       tables.push({
-        title: `表${tables.length + 1}  KMO 与 Bartlett 球形检验`,
-        headers: ['检验', '统计量', '判定/p'],
+        title: tt('parser.table.efa.kmo.title', '表{index}  KMO 与 Bartlett 球形检验', {
+          index: tables.length + 1
+        }),
+        headers: ttHeaders('parser.table.efa.kmo', ['检验', '统计量', '判定/p']),
         rows,
-        note: '注：KMO > 0.8 适合做因子分析；Bartlett 检验 p < 0.05 表示变量间存在相关，适合降维。'
+        note: tt(
+          'parser.table.efa.kmo.note',
+          '注：KMO > 0.8 适合做因子分析；Bartlett 检验 p < 0.05 表示变量间存在相关，适合降维。'
+        )
       })
     }
   }
@@ -1146,7 +1497,12 @@ function parseEfa(output: string, tables: TableData[], kv: Record<string, string
     if (eigenLines.length > 0) {
       const rows = eigenLines.map((line) => {
         const f = fields(line)
-        return [`因子 ${f[1]}`, toNum(f[2]) ?? '—', `${f[3] ?? '—'}%`, `${f[4] ?? '—'}%`] as (
+        return [
+          tt('parser.row.efa.factor', '因子 {index}', { index: f[1] }),
+          toNum(f[2]) ?? '—',
+          `${f[3] ?? '—'}%`,
+          `${f[4] ?? '—'}%`
+        ] as (
           | string
           | number
         )[]
@@ -1154,10 +1510,20 @@ function parseEfa(output: string, tables: TableData[], kv: Record<string, string
       const last = fields(eigenLines[eigenLines.length - 1])
       kv['累计方差解释'] = `${last[4]}%`
       tables.push({
-        title: `表${tables.length + 1}  方差解释`,
-        headers: ['因子', '特征值', '方差解释率', '累计方差解释率'],
+        title: tt('parser.table.efa.variance.title', '表{index}  方差解释', {
+          index: tables.length + 1
+        }),
+        headers: ttHeaders('parser.table.efa.variance', [
+          '因子',
+          '特征值',
+          '方差解释率',
+          '累计方差解释率'
+        ]),
         rows,
-        note: '注：按主成分法抽取，因子数依 Kaiser 准则（特征值 > 1）。'
+        note: tt(
+          'parser.table.efa.variance.note',
+          '注：按主成分法抽取，因子数依 Kaiser 准则（特征值 > 1）。'
+        )
       })
     }
   }
@@ -1179,12 +1545,16 @@ function parseEfa(output: string, tables: TableData[], kv: Record<string, string
       })
       if (rows.length > 0) {
         tables.push({
-          title: `表${tables.length + 1}  旋转后因子载荷矩阵`,
+          title: tt('parser.table.efa.loadings.title', '表{index}  旋转后因子载荷矩阵', {
+            index: tables.length + 1
+          }),
           headers: cols,
           rows,
-          note:
+          note: tt(
+            'parser.table.efa.loadings.note',
             '注：采用主成分法抽取、最大方差法（varimax）旋转。' +
-            '载荷绝对值 ≥ 0.4 视为有效载荷。「共同度」为该题项被共同因子解释的方差比例。'
+              '载荷绝对值 ≥ 0.4 视为有效载荷。「共同度」为该题项被共同因子解释的方差比例。'
+          )
         })
 
         // 主因子归属：归并题目，供 AI 解读与用户命名因子
@@ -1326,23 +1696,31 @@ function parseCfa(output: string, tables: TableData[], kv: Record<string, string
     // χ²/df 是常见报告量；df = 0（恰好识别）时不可除，必须给占位而不是 Infinity。
     const chisqDf = chisq !== null && df !== null && df > 0 ? chisq / df : null
     tables.push({
-      title: `表${tables.length + 1}  模型拟合指标`,
-      headers: ['指标', '数值', '参考标准'],
+      title: tt('parser.table.cfa.fit.title', '表{index}  模型拟合指标', {
+        index: tables.length + 1
+      }),
+      headers: ttHeaders('parser.table.cfa.fit', ['指标', '数值', '参考标准']),
       rows: [
-        ['χ²', chisq === null ? '—' : fmtNum(chisq, 4), '越小越好'],
+        ['χ²', chisq === null ? '—' : fmtNum(chisq, 4), tt('parser.criterion.smallerBetter', '越小越好')],
         ['df', df === null ? '—' : df, 'df = p(p+1)/2 − (2p + k(k−1)/2)'],
-        ['p', pText(fitP), 'p > .05 表示模型与数据无显著失配'],
-        ['χ²/df', fmtNum(chisqDf, 4), '< 3 可接受，< 2 良好'],
-        ['CFI', fmtNum(cfi, 4), '≥ .90 可接受，≥ .95 良好'],
-        ['TLI', fmtNum(tli, 4), '≥ .90 可接受，≥ .95 良好'],
-        ['RMSEA', fmtNum(rmsea, 4), '≤ .08 可接受，≤ .06 良好'],
-        ['SRMR', fmtNum(srmr, 4), '≤ .08 良好'],
-        ['零模型 χ²', chisqNull === null ? '—' : fmtNum(chisqNull, 4), 'CFI / TLI 的分母来源'],
-        ['零模型 df', dfNull === null ? '—' : dfNull, 'df_null = p(p−1)/2']
+        ['p', pText(fitP), tt('parser.criterion.pGreater05', 'p > .05 表示模型与数据无显著失配')],
+        ['χ²/df', fmtNum(chisqDf, 4), tt('parser.criterion.chisqDf', '< 3 可接受，< 2 良好')],
+        ['CFI', fmtNum(cfi, 4), tt('parser.criterion.cfiTli', '≥ .90 可接受，≥ .95 良好')],
+        ['TLI', fmtNum(tli, 4), tt('parser.criterion.cfiTli', '≥ .90 可接受，≥ .95 良好')],
+        ['RMSEA', fmtNum(rmsea, 4), tt('parser.criterion.rmsea', '≤ .08 可接受，≤ .06 良好')],
+        ['SRMR', fmtNum(srmr, 4), tt('parser.criterion.srmr', '≤ .08 良好')],
+        [
+          tt('parser.cfa.fit.row.nullChi2', '零模型 χ²'),
+          chisqNull === null ? '—' : fmtNum(chisqNull, 4),
+          tt('parser.criterion.nullSource', 'CFI / TLI 的分母来源')
+        ],
+        [tt('parser.cfa.fit.row.nullDf', '零模型 df'), dfNull === null ? '—' : dfNull, 'df_null = p(p−1)/2']
       ],
-      note:
+      note: tt(
+        'parser.table.cfa.fit.note',
         '注：χ² 检验对样本量敏感，大样本下几乎必然显著，应结合 CFI / TLI / RMSEA / SRMR 综合判断。' +
-        'CFI、TLI 由零模型（独立模型）卡方推导；df ≤ 0 时（恰好识别或不可识别）CFI = TLI = 1、RMSEA = 0。'
+          'CFI、TLI 由零模型（独立模型）卡方推导；df ≤ 0 时（恰好识别或不可识别）CFI = TLI = 1、RMSEA = 0。'
+      )
     })
     if (chisq !== null) kv['chi2'] = chisq
     if (df !== null) kv['df'] = df
@@ -1380,14 +1758,27 @@ function parseCfa(output: string, tables: TableData[], kv: Record<string, string
     }
     if (rows.length > 0) {
       tables.push({
-        title: `表${tables.length + 1}  标准化因子载荷`,
-        headers: ['题项', '因子', '标准化载荷', '非标准化载荷', 'SE', 'z', 'p', 'R²'],
+        title: tt('parser.table.cfa.loadings.title', '表{index}  标准化因子载荷', {
+          index: tables.length + 1
+        }),
+        headers: ttHeaders('parser.table.cfa.loadings', [
+          '题项',
+          '因子',
+          '标准化载荷',
+          '非标准化载荷',
+          'SE',
+          'z',
+          'p',
+          'R²'
+        ]),
         rows,
-        note:
+        note: tt(
+          'parser.table.cfa.loadings.note',
           '注：标准化载荷 = λ / √σ_jj；R² = 标准化载荷²，表示该题项被因子解释的方差比例。' +
-          'SE / z / p 为标准化载荷的 delta 法标准误与 Wald 检验。' +
-          // 契约硬性要求：表注必须说明结构来源，否则用户会把"同源"当成"独立验证"
-          '因子结构由同一数据集上的 EFA 导出（探索 → 验证同源），理想做法是在独立样本上复核后再报告。'
+            'SE / z / p 为标准化载荷的 delta 法标准误与 Wald 检验。' +
+            // 契约硬性要求：表注必须说明结构来源，否则用户会把"同源"当成"独立验证"
+            '因子结构由同一数据集上的 EFA 导出（探索 → 验证同源），理想做法是在独立样本上复核后再报告。'
+        )
       })
 
       // 载荷汇总（供 AI 解读）：范围与最小值比单点更稳
@@ -1399,7 +1790,7 @@ function parseCfa(output: string, tables: TableData[], kv: Record<string, string
         const maxLoad = Math.max(...loads)
         kv['标准化载荷范围'] = `${fmtNum(minLoad, 4)} ~ ${fmtNum(maxLoad, 4)}`
         kv['最小标准化载荷'] = minLoad
-        if (loads.some((v) => Math.abs(v) > 1)) kv['存在超界载荷'] = '是'
+        if (loads.some((v) => Math.abs(v) > 1)) kv['存在超界载荷'] = tt('parser.value.yes', '是')
       }
       kv['载荷项数'] = rows.length
 
@@ -1438,12 +1829,16 @@ function parseCfa(output: string, tables: TableData[], kv: Record<string, string
     }
     if (rows.length > 0) {
       tables.push({
-        title: `表${tables.length + 1}  因子间相关`,
-        headers: ['因子对', '相关系数', 'SE', 'z', 'p'],
+        title: tt('parser.table.cfa.factorCorrelation.title', '表{index}  因子间相关', {
+          index: tables.length + 1
+        }),
+        headers: ttHeaders('parser.table.cfa.factorCorrelation', ['因子对', '相关系数', 'SE', 'z', 'p']),
         rows,
-        note:
+        note: tt(
+          'parser.table.cfa.factorCorrelation.note',
           '注：因子间相关过高（如 > .85）提示区分效度不足，两个因子可能在测量同一构念。' +
-          '区分效度判据为 √AVE > 该因子与其他因子的相关系数，见下表。'
+            '区分效度判据为 √AVE > 该因子与其他因子的相关系数，见下表。'
+        )
       })
       kv['因子相关'] = lines
         .map((l) => {
@@ -1477,12 +1872,16 @@ function parseCfa(output: string, tables: TableData[], kv: Record<string, string
     }
     if (rows.length > 0) {
       tables.push({
-        title: `表${tables.length + 1}  组合信度与平均方差抽取量`,
-        headers: ['因子', 'CR', 'AVE', '√AVE'],
+        title: tt('parser.table.cfa.reliability.title', '表{index}  组合信度与平均方差抽取量', {
+          index: tables.length + 1
+        }),
+        headers: ttHeaders('parser.table.cfa.reliability', ['因子', 'CR', 'AVE', '√AVE']),
         rows,
-        note:
+        note: tt(
+          'parser.table.cfa.reliability.note',
           '注：CR = (Σλ)² / ((Σλ)² + Σθ)，AVE = Σλ² / (Σλ² + Σθ)，λ 为标准化载荷。' +
-          'CR ≥ .70、AVE ≥ .50 为常用标准；√AVE 大于该因子与其他因子的相关时支持区分效度。'
+            'CR ≥ .70、AVE ≥ .50 为常用标准；√AVE 大于该因子与其他因子的相关时支持区分效度。'
+        )
       })
     }
   }
@@ -1527,19 +1926,31 @@ function parseCvi(output: string, tables: TableData[], kv: Record<string, string
         fmtNum(iCvi, 4),
         fmtNum(toNum(f[5]), 4),
         fmtNum(toNum(f[6]), 4),
-        verdict || '—'
+        verdict ? ttEnum(verdict, CVI_VERDICT_KEYS) : '—'
       ])
     }
     if (rows.length > 0) {
       tables.push({
-        title: `表${tables.length + 1}  逐题内容效度指数与修正 Kappa`,
-        headers: ['题项', '认同专家数', '专家总数', 'I-CVI', '修正 Kappa', 'Pc', '判定'],
+        title: tt('parser.table.cvi.item.title', '表{index}  逐题内容效度指数与修正 Kappa', {
+          index: tables.length + 1
+        }),
+        headers: ttHeaders('parser.table.cvi.item', [
+          '题项',
+          '认同专家数',
+          '专家总数',
+          'I-CVI',
+          '修正 Kappa',
+          'Pc',
+          '判定'
+        ]),
         rows,
-        note:
+        note: tt(
+          'parser.table.cvi.item.note',
           '注：I-CVI = 评 ≥ 3 分的专家数 / 专家总数；Pc = C(n, A)/2^n（A = ceiling(阈值 × n)）；' +
-          '修正 Kappa k* = (I-CVI − Pc)/(1 − Pc)。' +
-          'I-CVI 的可接受下限随专家数变化：n ≤ 5 为 1.00，6 ≤ n ≤ 8 为 0.83，n ≥ 9 为 0.78。' +
-          '判定按 Cicchetti & Sparrow 口径：优秀(k* > .74)、良好(.60 ~ .74)、尚可(.40 ~ .60)、需修改(< .40)。'
+            '修正 Kappa k* = (I-CVI − Pc)/(1 − Pc)。' +
+            'I-CVI 的可接受下限随专家数变化：n ≤ 5 为 1.00，6 ≤ n ≤ 8 为 0.83，n ≥ 9 为 0.78。' +
+            '判定按 Cicchetti & Sparrow 口径：优秀(k* > .74)、良好(.60 ~ .74)、尚可(.40 ~ .60)、需修改(< .40)。'
+        )
       })
       kv['题项数'] = rows.length
       kv['需修改题项数'] = belowThreshold
@@ -1557,23 +1968,40 @@ function parseCvi(output: string, tables: TableData[], kv: Record<string, string
     const nUa = toNum(f[3])
     const thresholdOk = (f[4] ?? '').trim()
     tables.push({
-      title: `表${tables.length + 1}  量表级内容效度汇总`,
-      headers: ['指标', '数值', '建议标准'],
+      title: tt('parser.table.cvi.summary.title', '表{index}  量表级内容效度汇总', {
+        index: tables.length + 1
+      }),
+      headers: ttHeaders('parser.table.cvi.summary', ['指标', '数值', '建议标准']),
       rows: [
-        ['S-CVI/Ave（平均 I-CVI）', fmtNum(ave, 4), '≥ .90'],
-        ['S-CVI/UA（全体一致题项比例）', fmtNum(ua, 4), '≥ .80'],
-        ['全体一致题项数', nUa === null ? '—' : nUa, `题项总数 ${nItems === null ? '—' : nItems}`],
+        [tt('parser.row.cvi.scviAve', 'S-CVI/Ave（平均 I-CVI）'), fmtNum(ave, 4), '≥ .90'],
+        [tt('parser.row.cvi.scviUa', 'S-CVI/UA（全体一致题项比例）'), fmtNum(ua, 4), '≥ .80'],
+        [
+          tt('parser.row.cvi.unanimousCount', '全体一致题项数'),
+          nUa === null ? '—' : nUa,
+          tt('parser.row.cvi.totalItems', '题项总数 {count}', {
+            count: nItems === null ? '—' : nItems
+          })
+        ],
         // 透传 R 端判定，不在 TS 侧重算阈值
-        ['全部题项 I-CVI 是否达标', thresholdOk || '—', '按专家数取对应阈值（n≤5: 1.00 / 6–8: 0.83 / n≥9: 0.78）']
+        [
+          tt('parser.row.cvi.thresholdMet', '全部题项 I-CVI 是否达标'),
+          yesNoText(thresholdOk) || '—',
+          tt(
+            'parser.criterion.cviThreshold',
+            '按专家数取对应阈值（n≤5: 1.00 / 6–8: 0.83 / n≥9: 0.78）'
+          )
+        ]
       ],
-      note:
+      note: tt(
+        'parser.table.cvi.summary.note',
         '注：S-CVI/Ave 为各题项 I-CVI 的均值，S-CVI/UA 为「全部专家均评为相关」的题项所占比例。' +
-        '「是否达标」由 R 端按专家数对应的阈值表判定后透传，界面与导出不应另作解释。'
+          '「是否达标」由 R 端按专家数对应的阈值表判定后透传，界面与导出不应另作解释。'
+      )
     })
     if (ave !== null) kv['S-CVI/Ave'] = ave
     if (ua !== null) kv['S-CVI/UA'] = ua
     if (nUa !== null) kv['一致题项数'] = nUa
-    if (thresholdOk) kv['I-CVI 达标'] = thresholdOk
+    if (thresholdOk) kv['I-CVI 达标'] = yesNoText(thresholdOk)
     const okBool = toBoolCN(thresholdOk)
     if (okBool !== null) kv['I-CVI 达标码'] = okBool ? 1 : 0
   }
@@ -1614,10 +2042,20 @@ function parseHarman(output: string, tables: TableData[], kv: Record<string, str
     }
     if (rows.length > 0) {
       tables.push({
-        title: `表${tables.length + 1}  特征值与方差解释（未旋转主成分）`,
-        headers: ['成分', '特征值', '方差解释率', '累计方差解释率'],
+        title: tt('parser.table.harman.eigen.title', '表{index}  特征值与方差解释（未旋转主成分）', {
+          index: tables.length + 1
+        }),
+        headers: ttHeaders('parser.table.harman.eigen', [
+          '成分',
+          '特征值',
+          '方差解释率',
+          '累计方差解释率'
+        ]),
         rows,
-        note: '注：未旋转主成分分析，仅列出特征值 > 1 的成分（Kaiser 准则）。'
+        note: tt(
+          'parser.table.harman.eigen.note',
+          '注：未旋转主成分分析，仅列出特征值 > 1 的成分（Kaiser 准则）。'
+        )
       })
       // 累计方差解释只在最后一个成分上有意义（与 EFA 解析器同一教训：
       // 不能取第一行，否则 user 看到的"累计"其实等于"首个成分的方差解释率"）
@@ -1637,33 +2075,41 @@ function parseHarman(output: string, tables: TableData[], kv: Record<string, str
     const threshold = toNum(f[3])
     const okRaw = (f[4] ?? '').trim()
     tables.push({
-      title: `表${tables.length + 1}  共同方法偏差判定`,
-      headers: ['指标', '数值', '判据'],
+      title: tt('parser.table.harman.summary.title', '表{index}  共同方法偏差判定', {
+        index: tables.length + 1
+      }),
+      headers: ttHeaders('parser.table.harman.summary', ['指标', '数值', '判据']),
       rows: [
-        ['题项数', p === null ? '—' : p, ''],
-        ['有效样本', nObs === null ? '—' : nObs, ''],
-        ['特征值 > 1 的成分数', nGt1 === null ? '—' : nGt1, '> 1'],
+        [tt('parser.row.harman.items', '题项数'), p === null ? '—' : p, ''],
+        [tt('parser.row.harman.validSample', '有效样本'), nObs === null ? '—' : nObs, ''],
+        [tt('parser.row.harman.factorsGt1', '特征值 > 1 的成分数'), nGt1 === null ? '—' : nGt1, '> 1'],
         [
-          '首成分方差解释率',
+          tt('parser.row.harman.firstPct', '首成分方差解释率'),
           firstPct === null ? '—' : `${fmtNum(firstPct, 2)}%`,
           `< ${threshold === null ? '—' : fmtNum(threshold, 2)}%`
         ],
         [
-          '判定阈值',
+          tt('parser.row.harman.threshold', '判定阈值'),
           threshold === null ? '—' : `${fmtNum(threshold, 2)}%`,
-          '契约固定值，由 R 端输出'
+          tt('parser.criterion.harmanThresholdSource', '契约固定值，由 R 端输出')
         ],
         // 透传 R 端判定
-        ['是否未发现严重共同方法偏差', okRaw || '—', '首成分低于阈值 且 特征值 > 1 的成分多于 1 个']
+        [
+          tt('parser.row.harman.noSevereBias', '是否未发现严重共同方法偏差'),
+          yesNoText(okRaw) || '—',
+          tt('parser.criterion.harmanRule', '首成分低于阈值 且 特征值 > 1 的成分多于 1 个')
+        ]
       ],
-      note:
+      note: tt(
+        'parser.table.harman.summary.note',
         '注：Harman 单因子检验的灵敏度较低，只能作为初步筛查，不能据此证明不存在共同方法偏差；' +
-        '确证性结论建议结合标记变量法或 CFA 单因子/多因子模型比较。'
+          '确证性结论建议结合标记变量法或 CFA 单因子/多因子模型比较。'
+      )
     })
     if (nGt1 !== null) kv['特征值大于1的因子数'] = nGt1
     if (firstPct !== null) kv['首成分方差解释率'] = firstPct
     if (threshold !== null) kv['判定阈值'] = threshold
-    if (okRaw) kv['未发现严重偏差'] = okRaw
+    if (okRaw) kv['未发现严重偏差'] = yesNoText(okRaw)
     const okBool = toBoolCN(okRaw)
     if (okBool !== null) kv['未发现严重偏差码'] = okBool ? 1 : 0
   }
@@ -1727,7 +2173,9 @@ function ciExcludesZero(lower: number | null, upper: number | null): boolean | n
 function ciZeroText(lower: number | null, upper: number | null): string {
   const excludes = ciExcludesZero(lower, upper)
   if (excludes === null) return '—'
-  return excludes ? '不含 0' : '含 0'
+  return excludes
+    ? tt('parser.value.ciExcludesZero', '不含 0')
+    : tt('parser.value.ciIncludesZero', '含 0')
 }
 
 /** Bootstrap 配置行（MED_BOOT / MM_BOOT 同一格式）：`B|seed|ci_level|method` */
@@ -1757,7 +2205,7 @@ function bootText(boot: BootConfig | null): string {
   if (boot.seed !== null) bits.push(`seed = ${boot.seed}`)
   if (boot.ci_level !== null) bits.push(`${fmtNum(boot.ci_level * 100, 1)}% CI`)
   if (boot.method) bits.push(boot.method)
-  return bits.length > 0 ? bits.join('，') : '—'
+  return bits.length > 0 ? bits.join(tt('parser.value.listSeparator', '，')) : '—'
 }
 
 /** 把 `TAG|自由文本` 行收成字符串数组（NOTE 类行可能有多个） */
@@ -1784,9 +2232,9 @@ function textLines(output: string, tag: string): string[] {
  * 因为取不到 a2 而空转通过，测试仍绿——那是一次真实的设计缺陷。
  */
 function selfCheckVerdict(broken: string[], missing: string[]): string {
-  if (broken.length > 0) return '不一致'
-  if (missing.length > 0) return '无法判断'
-  return '一致'
+  if (broken.length > 0) return tt('parser.value.inconsistent', '不一致')
+  if (missing.length > 0) return tt('parser.value.undetermined', '无法判断')
+  return tt('parser.value.consistent', '一致')
 }
 
 /**
@@ -1837,10 +2285,10 @@ function parseMediation(output: string, tables: TableData[], kv: Record<string, 
   // MED_PATH|path|coef|se|t|p_display|p_raw
   //   f[1]=path f[2]=coef f[3]=se f[4]=t f[5]=p展示串 f[6]=p原始值
   const pathLabel: Record<string, string> = {
-    a: 'a：X → M',
-    b: 'b：M → Y（控制 X）',
-    c_prime: 'c′：X → Y（控制 M）',
-    c_total: 'c：X → Y（总效应）'
+    a: tt('parser.med.path.a', 'a：X → M'),
+    b: tt('parser.med.path.b', 'b：M → Y（控制 X）'),
+    c_prime: tt('parser.med.path.cPrime', 'c′：X → Y（控制 M）'),
+    c_total: tt('parser.med.path.cTotal', 'c：X → Y（总效应）')
   }
   const pathRows: (string | number)[][] = []
   const coefOf = new Map<string, number>()
@@ -1861,13 +2309,17 @@ function parseMediation(output: string, tables: TableData[], kv: Record<string, 
   }
   if (pathRows.length > 0) {
     tables.push({
-      title: `表${tables.length + 1}  中介模型路径系数`,
-      headers: ['路径', '系数', 'SE', 't', 'p'],
+      title: tt('parser.table.mediation.paths.title', '表{index}  中介模型路径系数', {
+        index: tables.length + 1
+      }),
+      headers: ttHeaders('parser.table.mediation.paths', ['路径', '系数', 'SE', 't', 'p']),
       rows: pathRows,
-      note:
+      note: tt(
+        'parser.table.mediation.paths.note',
         '注：a 为 X → M 的回归系数；b 为控制 X 后 M → Y 的系数；c′ 为控制 M 后 X → Y 的系数；' +
-        'c 为 X → Y 的简单回归系数。四者必须满足 c = c′ + a·b（容差 1e-10），' +
-        '该恒等式不成立即说明模型设定或输出有误。'
+          'c 为 X → Y 的简单回归系数。四者必须满足 c = c′ + a·b（容差 1e-10），' +
+          '该恒等式不成立即说明模型设定或输出有误。'
+      )
     })
   }
 
@@ -1875,10 +2327,10 @@ function parseMediation(output: string, tables: TableData[], kv: Record<string, 
   // MED_EFFECT|effect|value|se|ci_lower|ci_upper|ci_method
   //   f[1]=effect f[2]=value f[3]=se f[4]=ci_lower f[5]=ci_upper f[6]=ci_method
   const effectLabel: Record<string, string> = {
-    indirect: '间接效应 a×b',
-    direct: '直接效应 c′',
-    total: '总效应 c',
-    prop_mediated: '中介效应占比'
+    indirect: tt('parser.med.effect.indirect', '间接效应 a×b'),
+    direct: tt('parser.med.effect.direct', '直接效应 c′'),
+    total: tt('parser.med.effect.total', '总效应 c'),
+    prop_mediated: tt('parser.med.effect.propMediated', '中介效应占比')
   }
   const effectRows: (string | number)[][] = []
   const valueOf = new Map<string, number | null>()
@@ -1909,21 +2361,36 @@ function parseMediation(output: string, tables: TableData[], kv: Record<string, 
     if (lo !== null) kv[`${key}_ci_lower`] = lo
     if (hi !== null) kv[`${key}_ci_upper`] = hi
     const excludes = ciExcludesZero(lo, hi)
-    if (excludes !== null) kv[`${key}_ci_excludes_zero`] = excludes ? '是' : '否'
+    if (excludes !== null) kv[`${key}_ci_excludes_zero`] = excludes
+      ? tt('parser.value.yes', '是')
+      : tt('parser.value.no', '否')
   }
   const boot = parseBootLine(firstTagged(output, 'MED_BOOT'))
   const bootLine = bootText(boot)
   if (effectRows.length > 0) {
     tables.push({
-      title: `表${tables.length + 1}  效应分解与 Bootstrap 置信区间`,
-      headers: ['效应', '效应值', 'SE', 'CI 下限', 'CI 上限', 'CI 方法', 'CI 是否含 0'],
+      title: tt('parser.table.mediation.effects.title', '表{index}  效应分解与 Bootstrap 置信区间', {
+        index: tables.length + 1
+      }),
+      headers: ttHeaders('parser.table.mediation.effects', [
+        '效应',
+        '效应值',
+        'SE',
+        'CI 下限',
+        'CI 上限',
+        'CI 方法',
+        'CI 是否含 0'
+      ]),
       rows: effectRows,
-      note:
+      note: tt(
+        'parser.table.mediation.effects.note',
         '注：间接效应 = a×b，直接效应 = c′，总效应 = c = c′ + a·b。' +
-        'CI 为 Bootstrap 分位数区间（主推断依据），Sobel 检验仅为正态近似对照。' +
-        `Bootstrap 配置：${bootLine}。` +
-        '「CI 是否含 0」为区间端点是否覆盖 0 的直读结果：含 0 表示该效应在该置信水平下' +
-        '不可区分于 0；中介效应占比在总效应接近 0 时不可解释（契约要求输出 NA 而非 Inf）。'
+          'CI 为 Bootstrap 分位数区间（主推断依据），Sobel 检验仅为正态近似对照。' +
+          'Bootstrap 配置：{bootstrap}。' +
+          '「CI 是否含 0」为区间端点是否覆盖 0 的直读结果：含 0 表示该效应在该置信水平下' +
+          '不可区分于 0；中介效应占比在总效应接近 0 时不可解释（契约要求输出 NA 而非 Inf）。',
+        { bootstrap: bootLine }
+      )
     })
     if (ciMethods.size > 0) kv['ci_method'] = Array.from(ciMethods).join(',')
   }
@@ -1951,10 +2418,10 @@ function parseMediation(output: string, tables: TableData[], kv: Record<string, 
   // MED_STD|path|std_coef
   {
     const stdLabel: Record<string, string> = {
-      a_std: 'a（标准化）',
-      b_std: 'b（标准化）',
-      c_prime_std: 'c′（标准化）',
-      indirect_std: '间接效应（标准化）'
+      a_std: tt('parser.med.std.a', 'a（标准化）'),
+      b_std: tt('parser.med.std.b', 'b（标准化）'),
+      c_prime_std: tt('parser.med.std.cPrime', 'c′（标准化）'),
+      indirect_std: tt('parser.med.std.indirect', '间接效应（标准化）')
     }
     const rows: (string | number)[][] = []
     for (const line of tagged(output, 'MED_STD')) {
@@ -1966,12 +2433,16 @@ function parseMediation(output: string, tables: TableData[], kv: Record<string, 
     }
     if (rows.length > 0) {
       tables.push({
-        title: `表${tables.length + 1}  标准化路径系数`,
-        headers: ['路径', '标准化系数'],
+        title: tt('parser.table.mediation.standardized.title', '表{index}  标准化路径系数', {
+          index: tables.length + 1
+        }),
+        headers: ttHeaders('parser.table.mediation.standardized', ['路径', '标准化系数']),
         rows,
-        note:
+        note: tt(
+          'parser.table.mediation.standardized.note',
           '注：X / M / Y 分别做 z 分数标准化后重跑两个回归得到，用于跨变量比较相对效应大小；' +
-          '标准化间接效应 = a_std × b_std。'
+            '标准化间接效应 = a_std × b_std。'
+        )
       })
     }
   }
@@ -2067,19 +2538,28 @@ function parseModeration(output: string, tables: TableData[], kv: Record<string,
   /** 中心化声明的人话（表注用）。只翻译，不判定。 */
   const centeredText =
     centered === null
-      ? 'R 端未声明是否中心化'
+      ? tt('parser.mod.centered.undeclared', 'R 端未声明是否中心化')
       : centered
-        ? `已对 ${varX || 'X'} 与 ${varW || 'W'} 做均值中心化（mean-centering）`
-        : `未做中心化（${varX || 'X'} 与 ${varW || 'W'} 均为原始尺度）`
+        ? tt('parser.mod.centered.centered', '已对 {x} 与 {w} 做均值中心化（mean-centering）', {
+            x: varX || 'X',
+            w: varW || 'W'
+          })
+        : tt('parser.mod.centered.uncentered', '未做中心化（{x} 与 {w} 均为原始尺度）', {
+            x: varX || 'X',
+            w: varW || 'W'
+          })
 
   // ── 表1：回归系数（含交互项）──
   // MOD_COEF|term|coef|se|t|p_display|p_raw
   //   f[1]=term f[2]=coef f[3]=se f[4]=t f[5]=p展示串 f[6]=p原始值
   const termLabel: Record<string, string> = {
-    x: `${varX || 'X'}（自变量）`,
-    w: `${varW || 'W'}（调节变量）`,
-    x_w: `${varX || 'X'} × ${varW || 'W'}（交互项）`,
-    intercept: '截距'
+    x: tt('parser.mod.term.x', '{name}（自变量）', { name: varX || 'X' }),
+    w: tt('parser.mod.term.w', '{name}（调节变量）', { name: varW || 'W' }),
+    x_w: tt('parser.mod.term.xw', '{x} × {w}（交互项）', {
+      x: varX || 'X',
+      w: varW || 'W'
+    }),
+    intercept: tt('parser.mod.term.intercept', '截距')
   }
   const coefOf = new Map<string, number>()
   const pOf = new Map<string, number | null>()
@@ -2104,13 +2584,18 @@ function parseModeration(output: string, tables: TableData[], kv: Record<string,
     }
     if (rows.length > 0) {
       tables.push({
-        title: `表${tables.length + 1}  调节效应回归系数`,
-        headers: ['项', '系数', 'SE', 't', 'p'],
+        title: tt('parser.table.moderation.coefficients.title', '表{index}  调节效应回归系数', {
+          index: tables.length + 1
+        }),
+        headers: ttHeaders('parser.table.moderation.coefficients', ['项', '系数', 'SE', 't', 'p']),
         rows,
-        note:
-          `注：模型为 ${varY || 'Y'} = b0 + b1·${varX || 'X'} + b2·${varW || 'W'} + b3·(${varX || 'X'}·${varW || 'W'})。` +
-          '交互项（x × w）的系数即 b3，其显著性表示调节效应是否存在。' +
-          `${centeredText}。`
+        note: tt(
+          'parser.table.moderation.coefficients.note',
+          '注：模型为 {y} = b0 + b1·{x} + b2·{w} + b3·({x}·{w})。' +
+            '交互项（x × w）的系数即 b3，其显著性表示调节效应是否存在。' +
+            '{centered}。',
+          { y: varY || 'Y', x: varX || 'X', w: varW || 'W', centered: centeredText }
+        )
       })
     }
   }
@@ -2134,8 +2619,18 @@ function parseModeration(output: string, tables: TableData[], kv: Record<string,
       modelP = pPair(f[4], f[5])
       const df1 = toNum(f[6])
       const df2 = toNum(f[7])
-      rows.push(['R²', r2 ?? '—', '含交互项模型的解释率', pText(modelP)])
-      rows.push(['调整 R²', adjR2 ?? '—', '按参数个数校正', ''])
+      rows.push([
+        'R²',
+        r2 ?? '—',
+        tt('parser.mod.model.r2', '含交互项模型的解释率'),
+        pText(modelP)
+      ])
+      rows.push([
+        tt('parser.row.mod.adjR2', '调整 R²'),
+        adjR2 ?? '—',
+        tt('parser.mod.model.adjR2', '按参数个数校正'),
+        ''
+      ])
       rows.push(['F', fStat ?? '—', `df = (${df1 ?? '—'}, ${df2 ?? '—'})`, pText(modelP)])
       if (r2 !== null) kv['r2'] = r2
       if (adjR2 !== null) kv['adj_r2'] = adjR2
@@ -2152,7 +2647,12 @@ function parseModeration(output: string, tables: TableData[], kv: Record<string,
       const ddf1 = toNum(f[3])
       const ddf2 = toNum(f[4])
       deltaP = pPair(f[5], f[6])
-      rows.push(['ΔR²（加入交互项）', r2Change ?? '—', '对照模型：仅主效应 Y ~ X + W', ''])
+      rows.push([
+        tt('parser.mod.model.deltaR2', 'ΔR²（加入交互项）'),
+        r2Change ?? '—',
+        tt('parser.mod.model.deltaR2Note', '对照模型：仅主效应 Y ~ X + W'),
+        ''
+      ])
       rows.push([
         'ΔF',
         fChange ?? '—',
@@ -2168,14 +2668,19 @@ function parseModeration(output: string, tables: TableData[], kv: Record<string,
     }
     if (rows.length > 0) {
       tables.push({
-        title: `表${tables.length + 1}  模型解释力与交互项增量检验`,
-        headers: ['指标', '数值', '说明', 'p'],
+        title: tt('parser.table.moderation.model.title', '表{index}  模型解释力与交互项增量检验', {
+          index: tables.length + 1
+        }),
+        headers: ttHeaders('parser.table.moderation.model', ['指标', '数值', '说明', 'p']),
         rows,
-        note:
+        note: tt(
+          'parser.table.moderation.model.note',
           '注：ΔR² / ΔF 的对照模型是只含主效应的 Y ~ X + W，当前模型为 Y ~ X * W，' +
-          '因此 ΔR² 就是交互项带来的那部分解释力。' +
-          'ΔF 的 p 与交互项系数的 p 是同一模型的两种呈现，二者必须同向。' +
-          `${centeredText}。`
+            '因此 ΔR² 就是交互项带来的那部分解释力。' +
+            'ΔF 的 p 与交互项系数的 p 是同一模型的两种呈现，二者必须同向。' +
+            '{centered}。',
+          { centered: centeredText }
+        )
       })
     }
   }
@@ -2213,14 +2718,26 @@ function parseModeration(output: string, tables: TableData[], kv: Record<string,
     }
     if (rows.length > 0) {
       tables.push({
-        title: `表${tables.length + 1}  简单斜率分析`,
-        headers: ['W 水平', 'W 取值', '简单斜率', 'SE', 't', 'p'],
+        title: tt('parser.table.moderation.simpleSlopes.title', '表{index}  简单斜率分析', {
+          index: tables.length + 1
+        }),
+        headers: ttHeaders('parser.table.moderation.simpleSlopes', [
+          'W 水平',
+          'W 取值',
+          '简单斜率',
+          'SE',
+          't',
+          'p'
+        ]),
         rows,
-        note:
-          `注：简单斜率 = b1 + b3·w0，w0 为 ${varW || 'W'} 在 mean−1SD / mean / mean+1SD 处的取值。` +
-          'SE 由线性组合法求得（se = √(L′VL)，L = [0, 1, 0, w0]，V = vcov(fit)），' +
-          '不是"在 w0 附近取子集重新回归"——后者会给出虚假的置信区间。' +
-          `R² 变化可结合上表解读；${centeredText}。`
+        note: tt(
+          'parser.table.moderation.simpleSlopes.note',
+          '注：简单斜率 = b1 + b3·w0，w0 为 {w} 在 mean−1SD / mean / mean+1SD 处的取值。' +
+            'SE 由线性组合法求得（se = √(L′VL)，L = [0, 1, 0, w0]，V = vcov(fit)），' +
+            '不是"在 w0 附近取子集重新回归"——后者会给出虚假的置信区间。' +
+            'R² 变化可结合上表解读；{centered}。',
+          { w: varW || 'W', centered: centeredText }
+        )
       })
     }
   }
@@ -2236,19 +2753,24 @@ function parseModeration(output: string, tables: TableData[], kv: Record<string,
       const lo = toNum(f[2])
       const hi = toNum(f[3])
       idx++
-      rows.push([region || '—', lo ?? '—', hi ?? '—'])
+      rows.push([region ? ttEnum(region, JN_REGION_KEYS) : '—', lo ?? '—', hi ?? '—'])
       kv[`jn_region_${idx}`] = region
       if (lo !== null) kv[`jn_lower_${idx}`] = lo
       if (hi !== null) kv[`jn_upper_${idx}`] = hi
     }
     if (rows.length > 0) {
       tables.push({
-        title: `表${tables.length + 1}  Johnson-Neyman 显著性区间`,
-        headers: ['区间', '下限', '上限'],
+        title: tt('parser.table.moderation.johnsonNeyman.title', '表{index}  Johnson-Neyman 显著性区间', {
+          index: tables.length + 1
+        }),
+        headers: ttHeaders('parser.table.moderation.johnsonNeyman', ['区间', '下限', '上限']),
         rows,
-        note:
-          `注：Johnson-Neyman 法给出 ${varW || 'W'} 取值范围内简单斜率显著的区间；` +
-          '区间外表示该取值处调节效应不显著。计算失败时 R 端会跳过本表，不作为错误。'
+        note: tt(
+          'parser.table.moderation.johnsonNeyman.note',
+          '注：Johnson-Neyman 法给出 {w} 取值范围内简单斜率显著的区间；' +
+            '区间外表示该取值处调节效应不显著。计算失败时 R 端会跳过本表，不作为错误。',
+          { w: varW || 'W' }
+        )
       })
     }
   }
@@ -2282,7 +2804,14 @@ function parseModeration(output: string, tables: TableData[], kv: Record<string,
       )
     }
   }
-  kv['交互项显著性自检'] = significantAgree
+  kv['交互项显著性自检'] = tt(
+    significantAgree === '一致'
+      ? 'parser.value.consistent'
+      : significantAgree === '不一致'
+        ? 'parser.value.inconsistent'
+        : 'parser.value.undetermined',
+    significantAgree
+  )
   // 三态收口：拿不到 b1/b3 或拿不到任何简单斜率时，自检并未发生，
   // 必须报「无法判断」而不是"一致"（空转通过是本项目最危险的失败形态）。
   const modMissing: string[] = []
@@ -2344,15 +2873,15 @@ function parseModeratedMediation(
   // MM_COEF|model|term|coef|se|t|p_display|p_raw
   //   f[1]=model f[2]=term f[3]=coef f[4]=se f[5]=t f[6]=p展示串 f[7]=p原始值
   const modelLabel: Record<string, string> = {
-    m: `${varM || 'M'} 方程（中介变量）`,
-    y: `${varY || 'Y'} 方程（结果变量）`
+    m: tt('parser.mm.model.m', '{name} 方程（中介变量）', { name: varM || 'M' }),
+    y: tt('parser.mm.model.y', '{name} 方程（结果变量）', { name: varY || 'Y' })
   }
   const termLabel: Record<string, string> = {
-    x: `${varX || 'X'}（自变量）`,
-    w: `${varW || 'W'}（调节变量）`,
-    x_w: `${varX || 'X'} × ${varW || 'W'}（交互项 a4）`,
-    m: `${varM || 'M'}（中介变量 b）`,
-    intercept: '截距'
+    x: tt('parser.mm.term.x', '{name}（自变量）', { name: varX || 'X' }),
+    w: tt('parser.mm.term.w', '{name}（调节变量）', { name: varW || 'W' }),
+    x_w: tt('parser.mm.term.xw', '{x} × {w}（交互项 a4）', { x: varX || 'X', w: varW || 'W' }),
+    m: tt('parser.mm.term.m', '{name}（中介变量 b）', { name: varM || 'M' }),
+    intercept: tt('parser.mm.term.intercept', '截距')
   }
   /** 复合键 `model:term` → 系数。两个方程里都有 term=x，必须分开存 */
   const coefOf = new Map<string, number>()
@@ -2383,13 +2912,25 @@ function parseModeratedMediation(
     }
     if (rows.length > 0) {
       tables.push({
-        title: `表${tables.length + 1}  两个回归方程的系数`,
-        headers: ['方程', '项', '系数', 'SE', 't', 'p'],
+        title: tt('parser.table.moderatedMediation.coefficients.title', '表{index}  两个回归方程的系数', {
+          index: tables.length + 1
+        }),
+        headers: ttHeaders('parser.table.moderatedMediation.coefficients', [
+          '方程',
+          '项',
+          '系数',
+          'SE',
+          't',
+          'p'
+        ]),
         rows,
-        note:
-          `注：中介方程 ${varM || 'M'} = a1 + a2·${varX || 'X'} + a3·${varW || 'W'} + a4·(${varX || 'X'}·${varW || 'W'})；` +
-          `结果方程 ${varY || 'Y'} = c′ + b·${varM || 'M'} + c·${varX || 'X'}。` +
-          `a4 是 ${varW || 'W'} 对 ${varX || 'X'} → ${varM || 'M'} 这条路径的调节系数，b 是 ${varM || 'M'} → ${varY || 'Y'} 的系数。`
+        note: tt(
+          'parser.table.moderatedMediation.coefficients.note',
+          '注：中介方程 {m} = a1 + a2·{x} + a3·{w} + a4·({x}·{w})；' +
+            '结果方程 {y} = c′ + b·{m} + c·{x}。' +
+            'a4 是 {w} 对 {x} → {m} 这条路径的调节系数，b 是 {m} → {y} 的系数。',
+          { m: varM || 'M', x: varX || 'X', w: varW || 'W', y: varY || 'Y' }
+        )
       })
     }
   }
@@ -2398,15 +2939,26 @@ function parseModeratedMediation(
   // MM_INDEX|index|se|ci_lower|ci_upper
   //   f[1]=index f[2]=se f[3]=ci_lower f[4]=ci_upper
   const indexLine = firstTagged(output, 'MM_INDEX')
+  let indexTable: TableData | undefined
   if (indexLine) {
     const f = fields(indexLine)
     const idxVal = toNum(f[1])
     const idxSe = toNum(f[2])
     const idxLo = toNum(f[3])
     const idxHi = toNum(f[4])
-    tables.push({
-      title: `表${tables.length + 1}  有调节的中介效应指数 (index of moderated mediation)`,
-      headers: ['指标', '数值', 'CI 下限', 'CI 上限', 'CI 是否含 0'],
+    indexTable = {
+      title: tt(
+        'parser.table.moderatedMediation.index.title',
+        '表{index}  有调节的中介效应指数 (index of moderated mediation)',
+        { index: tables.length + 1 }
+      ),
+      headers: ttHeaders('parser.table.moderatedMediation.index', [
+        '指标',
+        '数值',
+        'CI 下限',
+        'CI 上限',
+        'CI 是否含 0'
+      ]),
       rows: [
         [
           'index = a4 × b',
@@ -2415,21 +2967,26 @@ function parseModeratedMediation(
           idxHi ?? '—',
           ciZeroText(idxLo, idxHi)
         ],
-        ['SE（Bootstrap）', idxSe ?? '—', '', '', '']
+        [tt('parser.row.mm.seBootstrap', 'SE（Bootstrap）'), idxSe ?? '—', '', '', '']
       ],
-      note:
+      note: tt(
+        'parser.table.moderatedMediation.index.note',
         '注：index of moderated mediation = a4 × b，衡量调节变量每变动一个单位、间接效应随之变化多少。' +
-        '其置信区间必须来自 Bootstrap 分位数（不能只用 Sobel 正态近似）。' +
-        'index 是否显著回答的是「调节是否作用于中介链路」，' +
-        '**不等于**每个 W 水平下的条件间接效应都显著——两者必须分开报告。'
-    })
+          '其置信区间必须来自 Bootstrap 分位数（不能只用 Sobel 正态近似）。' +
+          'index 是否显著回答的是「调节是否作用于中介链路」，' +
+          '**不等于**每个 W 水平下的条件间接效应都显著——两者必须分开报告。'
+      )
+    }
+    tables.push(indexTable)
     // 表与 kv 同源
     if (idxVal !== null) kv['index'] = idxVal
     if (idxSe !== null) kv['index_se'] = idxSe
     if (idxLo !== null) kv['index_ci_lower'] = idxLo
     if (idxHi !== null) kv['index_ci_upper'] = idxHi
     const excludes = ciExcludesZero(idxLo, idxHi)
-    if (excludes !== null) kv['index_ci_excludes_zero'] = excludes ? '是' : '否'
+    if (excludes !== null) kv['index_ci_excludes_zero'] = excludes
+      ? tt('parser.value.yes', '是')
+      : tt('parser.value.no', '否')
   }
 
   // ── 表3：条件间接效应 ──
@@ -2466,18 +3023,34 @@ function parseModeratedMediation(
       if (lo !== null) kv[`cond_${level}_ci_lower`] = lo
       if (hi !== null) kv[`cond_${level}_ci_upper`] = hi
       const excludes = ciExcludesZero(lo, hi)
-      if (excludes !== null) kv[`cond_${level}_ci_excludes_zero`] = excludes ? '是' : '否'
+      if (excludes !== null) kv[`cond_${level}_ci_excludes_zero`] = excludes
+        ? tt('parser.value.yes', '是')
+        : tt('parser.value.no', '否')
     }
     if (rows.length > 0) {
       tables.push({
-        title: `表${tables.length + 1}  各 ${varW || 'W'} 水平下的条件间接效应`,
-        headers: ['W 水平', 'W 取值', '条件 a', '条件间接效应', 'CI 下限', 'CI 上限', 'CI 是否含 0'],
+        title: tt(
+          'parser.table.moderatedMediation.conditional.title',
+          '表{index}  各 {w} 水平下的条件间接效应',
+          { index: tables.length + 1, w: varW || 'W' }
+        ),
+        headers: ttHeaders('parser.table.moderatedMediation.conditional', [
+          'W 水平',
+          'W 取值',
+          '条件 a',
+          '条件间接效应',
+          'CI 下限',
+          'CI 上限',
+          'CI 是否含 0'
+        ]),
         rows,
-        note:
+        note: tt(
+          'parser.table.moderatedMediation.conditional.note',
           '注：条件间接效应 = (a2 + a4·W)·b；W 取 mean−1SD / mean / mean+1SD 三个水平。' +
-          '「CI 是否含 0」为区间端点是否覆盖 0 的直读结果。' +
-          'index 显著 ≠ 每个水平都显著：可能存在「index 显著、其中某个水平不显著」的情形，' +
-          '必须逐水平报告区间，不能只报 index。'
+            '「CI 是否含 0」为区间端点是否覆盖 0 的直读结果。' +
+            'index 显著 ≠ 每个水平都显著：可能存在「index 显著、其中某个水平不显著」的情形，' +
+            '必须逐水平报告区间，不能只报 index。'
+        )
       })
     }
   }
@@ -2490,10 +3063,14 @@ function parseModeratedMediation(
     if (boot.ci_level !== null) kv['boot_ci_level'] = boot.ci_level
     if (boot.method) kv['boot_method'] = boot.method
   }
-  // Bootstrap 配置补进 index 表的表注（表注本来就必须声明推断来源）
-  const idxTable = tables.find((t) => t.title.includes('有调节的中介效应指数'))
-  if (idxTable) {
-    idxTable.note = `${idxTable.note}Bootstrap 配置：${bootText(boot)}。`
+  // Bootstrap 配置补进 index 表的表注（表注本来就必须声明推断来源）。
+  // 用创建时的引用，不能按中文标题查找——英文界面下表题是英文。
+  if (indexTable) {
+    indexTable.note = `${indexTable.note}${tt(
+      'parser.table.moderatedMediation.index.bootstrapSuffix',
+      'Bootstrap 配置：{bootstrap}。',
+      { bootstrap: bootText(boot) }
+    )}`
   }
 
   // ── 契约恒等式自检：index = a4·b；条件间接 = (a2 + a4·W)·b ──
@@ -2611,12 +3188,23 @@ function parsePathAnalysis(
     }
     if (rows.length > 0) {
       tables.push({
-        title: `表${tables.length + 1}  路径系数`,
-        headers: ['路径', '非标准化系数', 'SE', 't', 'p', '标准化系数'],
+        title: tt('parser.table.pathAnalysis.paths.title', '表{index}  路径系数', {
+          index: tables.length + 1
+        }),
+        headers: ttHeaders('parser.table.pathAnalysis.paths', [
+          '路径',
+          '非标准化系数',
+          'SE',
+          't',
+          'p',
+          '标准化系数'
+        ]),
         rows,
-        note:
+        note: tt(
+          'parser.table.pathAnalysis.paths.note',
           '注：每条路径由 OLS 逐方程估计得到（首版不做 ML-SEM）；' +
-          '标准化系数为对全部变量 z 标准化后重估的系数，可用于比较不同路径的相对强度。'
+            '标准化系数为对全部变量 z 标准化后重估的系数，可用于比较不同路径的相对强度。'
+        )
       })
     }
   }
@@ -2642,13 +3230,23 @@ function parsePathAnalysis(
     }
     if (rows.length > 0) {
       tables.push({
-        title: `表${tables.length + 1}  各内生变量方程拟合`,
-        headers: ['内生变量', 'R²', '调整 R²', 'F', 'p'],
+        title: tt('parser.table.pathAnalysis.equations.title', '表{index}  各内生变量方程拟合', {
+          index: tables.length + 1
+        }),
+        headers: ttHeaders('parser.table.pathAnalysis.equations', [
+          '内生变量',
+          'R²',
+          '调整 R²',
+          'F',
+          'p'
+        ]),
         rows,
-        note:
+        note: tt(
+          'parser.table.pathAnalysis.equations.note',
           '注：每个有入边的内生变量各跑一个 OLS：dv ~ 所有指向它的节点。' +
-          '首版采用 OLS 逐方程估计，不是联合 ML 估计——两者在**恰好识别**时等价，' +
-          '在过度识别时不等价，报告时须说明本结果来自逐方程 OLS。'
+            '首版采用 OLS 逐方程估计，不是联合 ML 估计——两者在**恰好识别**时等价，' +
+            '在过度识别时不等价，报告时须说明本结果来自逐方程 OLS。'
+        )
       })
     }
   }
@@ -2694,17 +3292,29 @@ function parsePathAnalysis(
     }
     if (rows.length > 0) {
       tables.push({
-        title: `表${tables.length + 1}  效应分解（直接 / 间接 / 总效应）`,
-        headers: ['路径', '直接效应', '间接效应', '总效应', '总效应 − 直接效应'],
+        title: tt(
+          'parser.table.pathAnalysis.effects.title',
+          '表{index}  效应分解（直接 / 间接 / 总效应）',
+          { index: tables.length + 1 }
+        ),
+        headers: ttHeaders('parser.table.pathAnalysis.effects', [
+          '路径',
+          '直接效应',
+          '间接效应',
+          '总效应',
+          '总效应 − 直接效应'
+        ]),
         rows,
-        note:
+        note: tt(
+          'parser.table.pathAnalysis.effects.note',
           '注：direct 为直接路径系数（无直接路径时为 0）；indirect 为所有中介通路乘积之和；' +
-          'total = direct + indirect。「总效应 − 直接效应」必须等于「间接效应」列，可据此自查；' +
-          '若图中不存在任何中介通路，间接效应输出 0 而非 NA。'
+            'total = direct + indirect。「总效应 − 直接效应」必须等于「间接效应」列，可据此自查；' +
+            '若图中不存在任何中介通路，间接效应输出 0 而非 NA。'
+        )
       })
     }
     if (broken.length > 0) {
-      kv['恒等式自检'] = '不一致'
+      kv['恒等式自检'] = tt('parser.value.inconsistent', '不一致')
       kv['恒等式偏差'] = broken.join('；')
     } else if (rows.length > 0) {
       kv['恒等式自检'] = selfCheckVerdict(broken, missing)
@@ -2789,13 +3399,26 @@ function parseSem(output: string, tables: TableData[], kv: Record<string, string
     }
     if (rows.length > 0) {
       tables.push({
-        title: `表${tables.length + 1}  测量模型（标准化载荷）`,
-        headers: ['潜变量', '指标', '标准化载荷', '非标准化载荷', 'SE', 'z', 'p', 'R²'],
+        title: tt('parser.table.sem.measurement.title', '表{index}  测量模型（标准化载荷）', {
+          index: tables.length + 1
+        }),
+        headers: ttHeaders('parser.table.sem.measurement', [
+          '潜变量',
+          '指标',
+          '标准化载荷',
+          '非标准化载荷',
+          'SE',
+          'z',
+          'p',
+          'R²'
+        ]),
         rows,
-        note:
+        note: tt(
+          'parser.table.sem.measurement.note',
           '注：标准化载荷 = λ / √σ_jj；R² = 标准化载荷²，表示该指标被潜变量解释的方差比例。' +
-          '每潜变量的第一个指标为 marker 指标（非标准化载荷固定为 1），因此其 SE / z / p 不可解释。' +
-          'SE / z / p 由数值 Hessian 得到的近似信息矩阵计算（V = 2/(n−1)·H⁻¹）。'
+            '每潜变量的第一个指标为 marker 指标（非标准化载荷固定为 1），因此其 SE / z / p 不可解释。' +
+            'SE / z / p 由数值 Hessian 得到的近似信息矩阵计算（V = 2/(n−1)·H⁻¹）。'
+        )
       })
       // 载荷汇总（供 AI 解读；与表同源）
       const loads = loadRows.map((r) => r.std)
@@ -2805,7 +3428,7 @@ function parseSem(output: string, tables: TableData[], kv: Record<string, string
         kv['标准化载荷范围'] = `${fmtNum(minLoad, 4)} ~ ${fmtNum(maxLoad, 4)}`
         kv['最小标准化载荷'] = minLoad
         // Heywood 案例的展示性提示；判定口径仍以 R 端 SEM_NOTE 为准
-        if (loads.some((v) => Math.abs(v) > 1)) kv['存在超界载荷'] = '是'
+        if (loads.some((v) => Math.abs(v) > 1)) kv['存在超界载荷'] = tt('parser.value.yes', '是')
       }
       kv['载荷项数'] = rows.length
     }
@@ -2833,12 +3456,16 @@ function parseSem(output: string, tables: TableData[], kv: Record<string, string
     }
     if (rows.length > 0) {
       tables.push({
-        title: `表${tables.length + 1}  结构模型（潜变量间的路径）`,
-        headers: ['路径', '系数', 'SE', 'z', 'p'],
+        title: tt('parser.table.sem.structural.title', '表{index}  结构模型（潜变量间的路径）', {
+          index: tables.length + 1
+        }),
+        headers: ttHeaders('parser.table.sem.structural', ['路径', '系数', 'SE', 'z', 'p']),
         rows,
-        note:
+        note: tt(
+          'parser.table.sem.structural.note',
           '注：结构模型为 η = Bη + ζ，Φ = (I−B)⁻¹Ψ(I−B)⁻ᵀ，潜变量方差固定为 1 识别。' +
-          '系数为潜变量尺度上的直接效应；z 为 Wald 检验统计量（系数 / 数值 Hessian 标准误）。'
+            '系数为潜变量尺度上的直接效应；z 为 Wald 检验统计量（系数 / 数值 Hessian 标准误）。'
+        )
       })
     }
   }
@@ -2856,12 +3483,16 @@ function parseSem(output: string, tables: TableData[], kv: Record<string, string
     }
     if (rows.length > 0) {
       tables.push({
-        title: `表${tables.length + 1}  内生潜变量解释率 R²`,
-        headers: ['潜变量', 'R²'],
+        title: tt('parser.table.sem.latentR2.title', '表{index}  内生潜变量解释率 R²', {
+          index: tables.length + 1
+        }),
+        headers: ttHeaders('parser.table.sem.latentR2', ['潜变量', 'R²']),
         rows,
-        note:
+        note: tt(
+          'parser.table.sem.latentR2.note',
           '注：R² = 1 − ζ 方差 / 潜变量方差，表示该内生潜变量被上游潜变量解释的比例；' +
-          '外生潜变量没有 R²，故不出现在本表。'
+            '外生潜变量没有 R²，故不出现在本表。'
+        )
       })
     }
   }
@@ -2883,24 +3514,28 @@ function parseSem(output: string, tables: TableData[], kv: Record<string, string
     // χ²/df 是常见报告量；df = 0（恰好识别）时不可除，必须给占位而不是 Infinity
     const chisqDf = chisq !== null && df !== null && df > 0 ? chisq / df : null
     tables.push({
-      title: `表${tables.length + 1}  模型拟合指标`,
-      headers: ['指标', '数值', '参考标准'],
+      title: tt('parser.table.sem.fit.title', '表{index}  模型拟合指标', {
+        index: tables.length + 1
+      }),
+      headers: ttHeaders('parser.table.sem.fit', ['指标', '数值', '参考标准']),
       rows: [
-        ['χ²', chisq === null ? '—' : fmtNum(chisq, 4), '越小越好'],
+        ['χ²', chisq === null ? '—' : fmtNum(chisq, 4), tt('parser.criterion.smallerBetter', '越小越好')],
         ['df', df === null ? '—' : df, 'df = p(p+1)/2 − npar'],
-        ['p', pText(p), 'p > .05 表示模型与数据无显著失配'],
-        ['χ²/df', fmtNum(chisqDf, 4), '< 3 可接受，< 2 良好'],
-        ['CFI', fmtNum(cfi, 4), '≥ .90 可接受，≥ .95 良好'],
-        ['TLI', fmtNum(tli, 4), '≥ .90 可接受，≥ .95 良好'],
-        ['RMSEA', fmtNum(rmsea, 4), '≤ .08 可接受，≤ .06 良好'],
-        ['SRMR', fmtNum(srmr, 4), '≤ .08 良好']
+        ['p', pText(p), tt('parser.criterion.pGreater05', 'p > .05 表示模型与数据无显著失配')],
+        ['χ²/df', fmtNum(chisqDf, 4), tt('parser.criterion.chisqDf', '< 3 可接受，< 2 良好')],
+        ['CFI', fmtNum(cfi, 4), tt('parser.criterion.cfiTli', '≥ .90 可接受，≥ .95 良好')],
+        ['TLI', fmtNum(tli, 4), tt('parser.criterion.cfiTli', '≥ .90 可接受，≥ .95 良好')],
+        ['RMSEA', fmtNum(rmsea, 4), tt('parser.criterion.rmsea', '≤ .08 可接受，≤ .06 良好')],
+        ['SRMR', fmtNum(srmr, 4), tt('parser.criterion.srmr', '≤ .08 良好')]
       ],
-      note:
+      note: tt(
+        'parser.table.sem.fit.note',
         '注：χ² 检验对样本量敏感，大样本下几乎必然显著，应结合 CFI / TLI / RMSEA / SRMR 综合判断。' +
-        '拟合指标公式与验证性因子分析（CFA）完全一致：CFI、TLI 由零模型卡方推导，' +
-        'df ≤ 0 时（恰好识别或不可识别）CFI = TLI = 1、RMSEA = 0。' +
-        '本表数值来自 ML 拟合（F_ML = ln|Σ| + tr(RΣ⁻¹) − ln|R| − p），' +
-        '与 CFA 同一套框架、同一套起点策略（optim BFGS，5 个起点取 F 最小者）。'
+          '拟合指标公式与验证性因子分析（CFA）完全一致：CFI、TLI 由零模型卡方推导，' +
+          'df ≤ 0 时（恰好识别或不可识别）CFI = TLI = 1、RMSEA = 0。' +
+          '本表数值来自 ML 拟合（F_ML = ln|Σ| + tr(RΣ⁻¹) − ln|R| − p），' +
+          '与 CFA 同一套框架、同一套起点策略（optim BFGS，5 个起点取 F 最小者）。'
+      )
     })
     if (chisq !== null) kv['chi2'] = chisq
     if (df !== null) kv['df'] = df
@@ -2955,7 +3590,7 @@ function parseHierarchicalRegression(
       const df2 = toNum(f[8])
       const p = pPair(f[9], f[10])
       rows.push([
-        `第 ${idx ?? '?'} 块`,
+        tt('parser.row.hier.block', '第 {index} 块', { index: idx ?? '?' }),
         vars,
         r2 ?? '—',
         adj ?? '—',
@@ -2973,13 +3608,28 @@ function parseHierarchicalRegression(
     }
     if (rows.length > 0) {
       tables.push({
-        title: `表${tables.length + 1}  层次回归：逐区块模型比较`,
-        headers: ['区块', '进入的变量', 'R²', '调整 R²', 'ΔR²', 'ΔF', 'Δdf', 'p'],
+        title: tt(
+          'parser.table.hierarchicalRegression.models.title',
+          '表{index}  层次回归：逐区块模型比较',
+          { index: tables.length + 1 }
+        ),
+        headers: ttHeaders('parser.table.hierarchicalRegression.models', [
+          '区块',
+          '进入的变量',
+          'R²',
+          '调整 R²',
+          'ΔR²',
+          'ΔF',
+          'Δdf',
+          'p'
+        ]),
         rows,
-        note:
+        note: tt(
+          'parser.table.hierarchicalRegression.models.note',
           '注：ΔR² 是该区块相对「上一区块模型」的增量解释力，ΔF 检验其显著性。' +
-          '所有区块在同一批样本上拟合，ΣΔR² 与最终模型 R² 相等（R 端有自检）。' +
-          '区块的进入顺序由用户指定，不同顺序会改变各块的 ΔR²，这是层次回归的定义使然，不是错误。'
+            '所有区块在同一批样本上拟合，ΣΔR² 与最终模型 R² 相等（R 端有自检）。' +
+            '区块的进入顺序由用户指定，不同顺序会改变各块的 ΔR²，这是层次回归的定义使然，不是错误。'
+        )
       })
     }
   }
@@ -2995,7 +3645,14 @@ function parseHierarchicalRegression(
       const se = toNum(f[4])
       const t = toNum(f[5])
       const p = pPair(f[6], f[7])
-      rows.push([`第 ${block ?? '?'} 块`, v, b ?? '—', se ?? '—', t ?? '—', pText(p)])
+      rows.push([
+        tt('parser.row.hier.block', '第 {index} 块', { index: block ?? '?' }),
+        v,
+        b ?? '—',
+        se ?? '—',
+        t ?? '—',
+        pText(p)
+      ])
       if (v) {
         if (b !== null) kv[`coef_${v}`] = b
         if (p.value !== null) kv[`p_${v}`] = p.value
@@ -3003,12 +3660,25 @@ function parseHierarchicalRegression(
     }
     if (rows.length > 0) {
       tables.push({
-        title: `表${tables.length + 1}  各区块新增变量的回归系数`,
-        headers: ['所属区块', '变量', 'b', 'SE', 't', 'p'],
+        title: tt(
+          'parser.table.hierarchicalRegression.coefficients.title',
+          '表{index}  各区块新增变量的回归系数',
+          { index: tables.length + 1 }
+        ),
+        headers: ttHeaders('parser.table.hierarchicalRegression.coefficients', [
+          '所属区块',
+          '变量',
+          'b',
+          'SE',
+          't',
+          'p'
+        ]),
         rows,
-        note:
+        note: tt(
+          'parser.table.hierarchicalRegression.coefficients.note',
           '注：系数取自「该变量首次进入模型」的那一步，与最终模型的系数相同' +
-          '（回归系数不随后续变量加入而改变其点估计的含义，但 SE 会变）。'
+            '（回归系数不随后续变量加入而改变其点估计的含义，但 SE 会变）。'
+        )
       })
     }
   }
@@ -3041,9 +3711,14 @@ function parseLogisticRegression(
   kv: Record<string, string | number>
 ) {
   const spec = firstTagged(output, 'LOGIT_SPEC')
+  // 模型类型只由 LOGIT_SPEC 声明决定；不能再用 kv['模型类型'] 的中文值反推
+  // （英文界面下它是英文，includes('有序') 会恒为 false）。
+  const isOrdinal = spec ? fields(spec)[1] === 'ordinal' : false
   if (spec) {
     const f = fields(spec)
-    kv['模型类型'] = f[1] === 'ordinal' ? '有序 Logistic（比例优势模型）' : '二元 Logistic'
+    kv['模型类型'] = isOrdinal
+      ? tt('parser.value.modelType.ordinal', '有序 Logistic（比例优势模型）')
+      : tt('parser.value.modelType.binary', '二元 Logistic')
     kv['因变量'] = (f[2] ?? '').trim()
     const k = toNum(f[3])
     if (k !== null) kv['类别数'] = k
@@ -3064,12 +3739,16 @@ function parseLogisticRegression(
     }
     if (rows.length > 0) {
       tables.push({
-        title: `表${tables.length + 1}  因变量各水平分布`,
-        headers: ['序号', '类别', '频数'],
+        title: tt('parser.table.logisticRegression.levels.title', '表{index}  因变量各水平分布', {
+          index: tables.length + 1
+        }),
+        headers: ttHeaders('parser.table.logisticRegression.levels', ['序号', '类别', '频数']),
         rows,
-        note:
+        note: tt(
+          'parser.table.logisticRegression.levels.note',
           '注：最小类别观测数少于 5 时，Logistic 回归的估计极不稳定（标准误很大），' +
-          '结果不宜作为结论依据。'
+            '结果不宜作为结论依据。'
+        )
       })
     }
   }
@@ -3089,8 +3768,14 @@ function parseLogisticRegression(
       if (mcf !== null) kv['McFadden R2'] = mcf
       if (cs !== null) kv['Cox-Snell R2'] = cs
       if (ng !== null) kv['Nagelkerke R2'] = ng
-      rows.push(['AIC', aic ?? '—'], ['McFadden 伪 R²', mcf ?? '—'])
-      rows.push(['Cox-Snell 伪 R²', cs ?? '—'], ['Nagelkerke 伪 R²', ng ?? '—'])
+      rows.push(
+        ['AIC', aic ?? '—'],
+        [tt('parser.row.logit.mcfadden', 'McFadden 伪 R²'), mcf ?? '—']
+      )
+      rows.push(
+        [tt('parser.row.logit.coxSnell', 'Cox-Snell 伪 R²'), cs ?? '—'],
+        [tt('parser.row.logit.nagelkerke', 'Nagelkerke 伪 R²'), ng ?? '—']
+      )
     }
     if (lr) {
       const f = fields(lr)
@@ -3100,17 +3785,24 @@ function parseLogisticRegression(
       if (chi2 !== null) kv['LR chi2'] = chi2
       if (p.value !== null) kv['LR p'] = p.value
       if (p.display) kv['LR pDisplay'] = p.display
-      rows.push(['似然比检验 χ²', chi2 ?? '—'], ['自由度', df ?? '—'])
-      rows.push(['似然比检验 p', pText(p)])
+      rows.push(
+        [tt('parser.row.logit.lrChi2', '似然比检验 χ²'), chi2 ?? '—'],
+        [tt('parser.row.logit.df', '自由度'), df ?? '—']
+      )
+      rows.push([tt('parser.row.logit.lrP', '似然比检验 p'), pText(p)])
     }
     if (rows.length > 0) {
       tables.push({
-        title: `表${tables.length + 1}  模型拟合与整体检验`,
-        headers: ['指标', '值'],
+        title: tt('parser.table.logisticRegression.fit.title', '表{index}  模型拟合与整体检验', {
+          index: tables.length + 1
+        }),
+        headers: ttHeaders('parser.table.logisticRegression.fit', ['指标', '值']),
         rows,
-        note:
+        note: tt(
+          'parser.table.logisticRegression.fit.note',
           '注：Logistic 回归的伪 R²（McFadden / Cox-Snell / Nagelkerke）不能像线性回归的 R² 那样' +
-          '解释为「解释了多少比例的方差」，只用于模型间相对比较。'
+            '解释为「解释了多少比例的方差」，只用于模型间相对比较。'
+        )
       })
     }
   }
@@ -3118,7 +3810,6 @@ function parseLogisticRegression(
   // ── 表3：系数与优势比 ──
   {
     const rows: (string | number)[][] = []
-    const isOrdinal = (kv['模型类型'] as string || '').includes('有序')
     for (const line of tagged(output, 'LOGIT_COEF')) {
       const f = fields(line)
       const v = (f[1] ?? '').trim()
@@ -3147,14 +3838,32 @@ function parseLogisticRegression(
     }
     if (rows.length > 0) {
       tables.push({
-        title: `表${tables.length + 1}  回归系数与优势比`,
-        headers: ['变量', 'b', 'SE', 'z', 'p', 'OR = exp(b)', 'OR 95% CI'],
+        title: tt(
+          'parser.table.logisticRegression.coefficients.title',
+          '表{index}  回归系数与优势比',
+          { index: tables.length + 1 }
+        ),
+        headers: ttHeaders('parser.table.logisticRegression.coefficients', [
+          '变量',
+          'b',
+          'SE',
+          'z',
+          'p',
+          'OR = exp(b)',
+          'OR 95% CI'
+        ]),
         rows,
         note: isOrdinal
-          ? '注：有序 Logistic 采用比例优势模型（假定各阈值下自变量斜率相同），' +
-            '因此不报告截距（截距被吸收进阈值，与阈值不可同时识别）。' +
-            'b > 0 表示该变量越大越倾向更高的类别。OR 为累积优势比。'
-          : '注：OR > 1 表示该变量增加时事件发生优势上升；OR 的 95% CI 跨 1 等价于 p > .05。'
+          ? tt(
+              'parser.table.logisticRegression.coefficients.note.ordinal',
+              '注：有序 Logistic 采用比例优势模型（假定各阈值下自变量斜率相同），' +
+                '因此不报告截距（截距被吸收进阈值，与阈值不可同时识别）。' +
+                'b > 0 表示该变量越大越倾向更高的类别。OR 为累积优势比。'
+            )
+          : tt(
+              'parser.table.logisticRegression.coefficients.note.binary',
+              '注：OR > 1 表示该变量增加时事件发生优势上升；OR 的 95% CI 跨 1 等价于 p > .05。'
+            )
       })
     }
   }
@@ -3167,14 +3876,23 @@ function parseLogisticRegression(
       const idx = toNum(f[1])
       const th = toNum(f[2])
       const se = toNum(f[3])
-      rows.push([`阈值 ${idx ?? '?'}`, th ?? '—', se ?? '—'])
+      rows.push([
+        tt('parser.row.logit.threshold', '阈值 {index}', { index: idx ?? '?' }),
+        th ?? '—',
+        se ?? '—'
+      ])
     }
     if (rows.length > 0) {
       tables.push({
-        title: `表${tables.length + 1}  类别阈值估计`,
-        headers: ['阈值', '估计值', 'SE'],
+        title: tt('parser.table.logisticRegression.thresholds.title', '表{index}  类别阈值估计', {
+          index: tables.length + 1
+        }),
+        headers: ttHeaders('parser.table.logisticRegression.thresholds', ['阈值', '估计值', 'SE']),
         rows,
-        note: '注：阈值为累计 logit 尺度上的切点，用于把连续潜变量切成有序类别；通常不直接解释其数值大小。'
+        note: tt(
+          'parser.table.logisticRegression.thresholds.note',
+          '注：阈值为累计 logit 尺度上的切点，用于把连续潜变量切成有序类别；通常不直接解释其数值大小。'
+        )
       })
     }
   }
@@ -3190,16 +3908,30 @@ function parseLogisticRegression(
     }
     if (rows.length > 0) {
       const maxSlope = Math.max(...rows.map((r) => r.length))
-      const headers = ['变量']
-      for (let i = 1; i < maxSlope; i++) headers.push(`阈值 ${i} 的斜率`)
+      const headers = [
+        tt('parser.table.logisticRegression.proportionalOdds.headers.0', '变量')
+      ]
+      for (let i = 1; i < maxSlope; i++) {
+        headers.push(
+          tt(
+            'parser.table.logisticRegression.proportionalOdds.headers.thresholdSlope',
+            '阈值 {index} 的斜率',
+            { index: i }
+          )
+        )
+      }
       tables.push({
-        title: `表${tables.length + 1}  比例优势假设检查`,
+        title: tt('parser.table.logisticRegression.proportionalOdds.title', '表{index}  比例优势假设检查', {
+          index: tables.length + 1
+        }),
         headers,
         rows,
-        note:
+        note: tt(
+          'parser.table.logisticRegression.proportionalOdds.note',
           '注：比例优势模型假定「各阈值下自变量的斜率相同」。本表把每个阈值拆成二元 logit 分别估计，' +
-          '若同一变量在不同阈值下的斜率差异较大，说明该假设可能不成立，此时模型的结论不可靠，' +
-          '建议改用多项 Logistic 或把因变量合并为二分类。这是描述性检查，不是正式的统计检验。'
+            '若同一变量在不同阈值下的斜率差异较大，说明该假设可能不成立，此时模型的结论不可靠，' +
+            '建议改用多项 Logistic 或把因变量合并为二分类。这是描述性检查，不是正式的统计检验。'
+        )
       })
     }
   }

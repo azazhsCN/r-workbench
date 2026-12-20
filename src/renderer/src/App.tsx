@@ -1,5 +1,6 @@
 import { useState, type CSSProperties } from 'react'
 import { DataProvider } from './contexts/DataContext'
+import { AnalysisStepsProvider } from './contexts/AnalysisStepsContext'
 import { AIProvider } from './contexts/AIContext'
 import { RProvider } from './contexts/RContext'
 import Sidebar from './components/Sidebar'
@@ -31,37 +32,39 @@ export default function App() {
 
   return (
     <DataProvider>
-      <AIProvider>
-        <RProvider>
-          <div className="app-layout">
-          <Sidebar
-            currentPage={currentPage}
-            onNavigate={setCurrentPage}
-            collapsed={sidebarCollapsed}
-            onToggle={() => setSidebarCollapsed(!sidebarCollapsed)}
-          />
-          <main className="main-content">
-            <div className="page-container">
-              <div style={pageStyle('welcome')}>
-                <WelcomePage onNavigate={setCurrentPage} />
+      <AnalysisStepsProvider>
+        <AIProvider>
+          <RProvider>
+            <div className="app-layout">
+            <Sidebar
+              currentPage={currentPage}
+              onNavigate={setCurrentPage}
+              collapsed={sidebarCollapsed}
+              onToggle={() => setSidebarCollapsed(!sidebarCollapsed)}
+            />
+            <main className="main-content">
+              <div className="page-container">
+                <div style={pageStyle('welcome')}>
+                  <WelcomePage onNavigate={setCurrentPage} />
+                </div>
+                <div style={pageStyle('chat')}>
+                  <ChatPage />
+                </div>
+                <div style={pageStyle('wizard')}>
+                  <WizardPage />
+                </div>
+                <div style={pageStyle('data')}>
+                  <DataPage onNavigate={setCurrentPage} />
+                </div>
+                <div style={pageStyle('settings')}>
+                  <SettingsPage />
+                </div>
               </div>
-              <div style={pageStyle('chat')}>
-                <ChatPage />
-              </div>
-              <div style={pageStyle('wizard')}>
-                <WizardPage />
-              </div>
-              <div style={pageStyle('data')}>
-                <DataPage onNavigate={setCurrentPage} />
-              </div>
-              <div style={pageStyle('settings')}>
-                <SettingsPage />
-              </div>
-            </div>
-          </main>
-        </div>
-        </RProvider>
-      </AIProvider>
+            </main>
+          </div>
+          </RProvider>
+        </AIProvider>
+      </AnalysisStepsProvider>
     </DataProvider>
   )
 }

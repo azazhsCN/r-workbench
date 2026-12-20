@@ -99,7 +99,7 @@
 - [ ] `npm run lint` 0 error / 0 warning
 - [ ] `npm test` 全通过
 - [ ] `npm run build` 成功，且产物落在**仓库根的 `out/`**（不是 `config/out/`）
-- [ ] `npm run validate:stat` 全 PASS、exit 0
+- [ ] `npm run validate:stat` 全 PASS、exit 0（R 不在 PATH 时由 `scripts/validate/run-rscript.cjs` 自动查找；也可设 `RSCRIPT`）
 - [ ] README 的断言数 / 测试数与 `VALIDATION_RESULTS.md` 一致
 - [ ] `CHANGELOG.md` 已更新，且版本号与 `package.json` 一致
 
@@ -118,14 +118,18 @@
 
 截图放在 `docs/screenshots/`，由 `README.md` / `README.en.md` 引用。
 
-**当前 4 张**（文件名必须与页面内容一致）：
+**当前 8 张**（文件名必须与页面内容一致）：
 
-| 文件 | 对应页面 |
-|------|---------|
-| `welcome.png` | 首页 / 快速开始 |
-| `chat.png` | AI 对话分析 |
-| `wizard.png` | 向导式分析 |
-| `data.png` | 数据管理 |
+| 文件 | 对应页面 | 拍摄版本 |
+|------|---------|---------|
+| `welcome.png` | 首页 / 快速开始 | v0.3.5 |
+| `chat.png` | AI 对话分析 | v0.3.5 |
+| `wizard.png` | 向导式分析 | v0.3.5 |
+| `data.png` | 数据管理 | v0.3.5 |
+| `recommend.png` | 智能方法推荐 | v0.3.5 |
+| `opencode-go.png` | 设置 · OpenCode Go | v0.3.6 |
+| `step-card.png` | 向导结果页的工具卡片（含表、图、折叠的 R 代码） | v0.3.7 |
+| `report-dialog.png` | 多分析报告导出对话框 | v0.3.7 |
 
 > 🐞 **历史坑（v0.3.4 已修正）**：这张首页截图曾被误命名为 `settings.png`，
 > 导致 README 里"设置"一栏实际展示的是首页。文件名与内容不符时，

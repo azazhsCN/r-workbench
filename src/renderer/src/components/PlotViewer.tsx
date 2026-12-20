@@ -8,6 +8,7 @@ import { datasetToCSV } from '../services/dataService'
 import ThreeLineTable from './ThreeLineTable'
 import { generateInterpretation } from '../services/interpretService'
 import { parseROutput } from '../services/resultParser'
+import { parserTranslator } from '../services/parserTranslate'
 
 interface PlotViewerProps {
   /** 分析方法 ID */
@@ -16,9 +17,19 @@ interface PlotViewerProps {
   variables: string[]
   /** 分组变量 */
   groupVar?: string
+  /**
+   * v0.3.7 / T51：图生成后回调（WizardPage 把它写进当前 AnalysisStep）。
+   * 图表从组件的局部 state 提升为 step 的一部分，才能进步骤卡片与报告。
+   */
+  onPlot?: (plot: { type: string; label: string; base64: string }) => void
+  /**
+   * v0.3.7：向导页的结果已经收进 AnalysisStep（含三线表与 AI 解读），
+   * 这里只负责画图——不再重复执行分析代码、不再重复调用 AI 解读。
+   */
+  hideAnalysis?: boolean
 }
 
-export default function PlotViewer({ methodId, variables, groupVar }: PlotViewerProps) {
+export default function PlotViewer({ methodId, variables, groupVar, onPlot, hideAnalysis }: PlotViewerProps) {
   const { t } = useTranslation()
   const { dataset } = useData()
   const { isConfigured } = useAI()
@@ -80,22 +91,35 @@ export default function PlotViewer({ methodId, variables, groupVar }: PlotViewer
       if (result.success && result.base64) {
         setPlotSrc(`data:image/png;base64,${result.base64}`)
 
-        // 同时执行分析获取结果（S5: 复用 rService 生成器，与向导页保持一致）
-      const analysisCode = generateAnalysisCode(methodId, variables, groupVar)
-      if (analysisCode) {
-        const analysisRes = await RService.execute(analysisCode, csv)
-          if (analysisRes.success && analysisRes.output) {
-            const parsed = parseROutput(analysisRes.output)
-            setParsedTables(parsed.tables)
-            if (parsed.tables.length > 0 && isConfigured) {
-              setInterpretLoading(true)
-              try {
-                const interp = await generateInterpretation(parsed)
-                setInterpretation(interp)
-              } catch {
-                setInterpretation('')
-              } finally {
-                setInterpretLoading(false)
+        // v0.3.7 / T51：把图提升给上层 AnalysisStep（步骤卡片 / 报告消费）
+        if (onPlot) {
+          const meta = plots.find((p) => p.type === type)
+          onPlot({
+            type,
+            label: t(plotLabelKey[meta?.label || ''] || meta?.label || type),
+            base64: result.base64
+          })
+        }
+
+        // 同时执行分析获取结果（S5: 复用 rService 生成器，与向导页保持一致）。
+        // v0.3.7：向导页的结果已在 step 里（表 + 解读），hideAnalysis 时跳过——避免重复跑 R 与重复调 AI。
+        if (!hideAnalysis) {
+          const analysisCode = generateAnalysisCode(methodId, variables, groupVar)
+          if (analysisCode) {
+            const analysisRes = await RService.execute(analysisCode, csv)
+            if (analysisRes.success && analysisRes.output) {
+              const parsed = parseROutput(analysisRes.output, parserTranslator)
+              setParsedTables(parsed.tables)
+              if (parsed.tables.length > 0 && isConfigured) {
+                setInterpretLoading(true)
+                try {
+                  const interp = await generateInterpretation(parsed)
+                  setInterpretation(interp)
+                } catch {
+                  setInterpretation('')
+                } finally {
+                  setInterpretLoading(false)
+                }
               }
             }
           }
@@ -144,8 +168,9 @@ export default function PlotViewer({ methodId, variables, groupVar }: PlotViewer
         </div>
       )}
 
-      {/* 图表展示 */}
-      {plotSrc && (
+      {/* 图表展示（hideAnalysis：向导页已把图回写进 step.plots，由 AnalysisStepCard 统一展示，
+          避免同一张图在这里和卡片里各出现一次；图表类型按钮仍保留在这个组件里） */}
+      {plotSrc && !hideAnalysis && (
         <div className="animate-slide-up">
           <div style={{
             background: 'var(--bg-primary)', border: '1px solid var(--border)',

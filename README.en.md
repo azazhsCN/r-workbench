@@ -4,7 +4,7 @@
 
 [![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](LICENSE)
 [![Platform](https://img.shields.io/badge/platform-Windows%20%7C%20macOS%20%7C%20Linux-lightgrey.svg)]()
-[![Version](https://img.shields.io/badge/version-v0.3.6-blue.svg)]()
+[![Version](https://img.shields.io/badge/version-v0.3.7-blue.svg)]()
 [![Languages](https://img.shields.io/badge/languages-中文%20%7C%20English-brightgreen.svg)]()
 
 [中文](README.md) | **English**
@@ -26,7 +26,7 @@ It breaks a complete statistical analysis into four steps and takes care of each
 
 - **💬 Conversational** — describe your question in plain language; the AI writes and explains the R code, then you run it with one click
 - **📊 Wizard-based** — step-by-step guidance for 24 common methods; just pick your variables, no code required
-- **🔍 Traceable** — every result expands down to the raw R output; the code is always visible and editable
+- **🧭 Traceable** — every analysis becomes a tool card: parameters, three-line tables, charts, diagnostics, interpretation and raw output all expand; the code is always visible and editable
 
 Supports a **bilingual interface (Chinese / English)**, detected from the system locale or switched manually.
 
@@ -48,7 +48,16 @@ and variables pre-selected. Without an AI key it degrades to rule-based suggesti
 
 ![Smart method recommendation](docs/screenshots/recommend.png)
 
-> These screenshots were captured on **v0.3.5** and match the current code.
+**Tool cards and multi-analysis reports** (new in v0.3.7): every analysis (wizard or chat) becomes an
+expandable step card. Select several steps and export them as one Word report with tables and figures.
+
+| Tool card (v0.3.7) | Multi-analysis report (v0.3.7) |
+|:---:|:---:|
+| ![Tool card](docs/screenshots/step-card.png) | ![Multi-analysis report](docs/screenshots/report-dialog.png) |
+| Parameters / tables / chart / diagnostics / interpretation / raw output (R code collapsed by default) | Pick steps and a title; each section carries its tables, interpretation and captioned figures |
+
+> Screenshots belong to the version noted: `welcome` / `chat` / `wizard` / `data` / `recommend` were captured on **v0.3.5**
+> (layout unchanged since), while `step-card` / `report-dialog` were captured on **v0.3.7**.
 
 ### Target Users
 
@@ -104,10 +113,35 @@ No subscription, no per-use billing, no feature gating. Read all the source, mod
 
 ## Core Features
 
+### 🧩 Agentic workflow: tool cards, incremental analysis, report entity (v0.3.7)
+
+- **Tool cards** (T50/T51): every run (wizard or chat, success or failure) produces an `AnalysisStep`;
+  the wizard result page and the chat page share one expandable card showing parameters, three-line tables,
+  charts, diagnostics and warnings, AI interpretation, R code and raw output. Charts generated in the wizard
+  become part of the step (saveable as PNG, included in reports) instead of living only in a temporary preview.
+- **Incremental analysis** (T52): the chat context now includes a **data profile** (mean / SD / skewness /
+  unique values / scale items / grouping hints) + a **5-row preview** + **summaries of executed steps**
+  (method / parameters / key values / diagnostics / table titles). On the next turn the AI can see the t, p, r
+  values it produced last time and build on them instead of guessing from scratch.
+- **Multi-analysis report** (T53): select several analysis steps and export them into one Word document;
+  each section has a numbered heading, three-line tables, AI interpretation and captioned figures
+  (`Figure 1-1: Histogram`). Up to 30 sections / 50 tables / 30 figures, each PNG ≤ 8 MB. When OfficeCLI is
+  unavailable the export degrades to a multi-section HTML report with figures.
+- **Statistical preconditions** (T54): before a wizard run starts, the app checks the method assumptions —
+  sample size, number of groups, constant columns, expected chi-square frequencies, logistic class counts,
+  factor-analysis sample thresholds, duplicate roles and variable types. When a check fails the run is **not**
+  executed; the reason and an alternative are shown (e.g. a 3-group t-test becomes a one-way ANOVA suggestion).
+  Covers all 24 methods.
+- **AI number verification** (T55): numbers quoted in the AI interpretation are checked against the result
+  tables, key values and diagnostics (reasonable rounding and scientific notation allowed). Unmatched tokens
+  are flagged with their context under the interpretation for manual review. This checks number presence only;
+  it does not replace human review of meaning or label pairing.
+
 ### 💬 AI Chat Analysis
 - Describe your analysis needs in natural language — no need to remember statistical terminology or menu paths
 - The AI generates R code and explains it line by line
 - Run with one click and get a three-line table + chart + AI interpretation
+- **Incremental context** (v0.3.7): the AI sees the data profile, a preview and key statistics from previous steps, so follow-up questions build on earlier results
 - Works with OpenAI / DeepSeek / Qwen / Moonshot (Kimi) / **OpenCode Go** and other compatible endpoints, including local models (Ollama / LM Studio)
 
 ### 📊 Wizard Analysis
@@ -142,6 +176,8 @@ No subscription, no per-use billing, no feature gating. Read all the source, mod
     measurement + structural model, CFI / TLI / RMSEA / SRMR
 - Step-by-step guidance with **named variable roles** (mediation/moderation-style methods
   ask for X, M, Y, W explicitly instead of relying on positional meaning)
+- **Pre-run statistical preconditions** (v0.3.7): when assumptions fail the run is blocked with the reason and an alternative (see above)
+- **Every result is a step card** (v0.3.7): expand it for parameters, R code, diagnostics and raw output; generated charts are stored with the step
 - Automatic R code generation and execution — no formulas to write
 - **No extra R packages required**: every method relies only on base R and stats
   (EFA, **CFA** and **SEM** included — neither CFA nor SEM depends on `lavaan`;
@@ -157,6 +193,7 @@ No subscription, no per-use billing, no feature gating. Read all the source, mod
   - Density plot
 - Academic theme template (APA style) — colours and type sizes suitable for submission
 - Export PNG images (300 DPI, print-ready)
+- **Charts belong to steps** (v0.3.7): a chart generated in the wizard is written into the current `AnalysisStep` (captioned; save it from the card and include it in reports)
 
 ### 📁 Data Management
 - Supports CSV, Excel (.xlsx/.xls), SPSS (.sav) formats
@@ -169,13 +206,15 @@ No subscription, no per-use billing, no feature gating. Read all the source, mod
 - Academic three-line table display (APA style: top rule, header rule, bottom rule, no vertical lines)
 - AI-generated interpretation written in the style of a paper's Results section
 - One-click copy to Word (three-line table formatting preserved)
-- Export Word-format analysis reports
-- The current export scope is **the result of a single analysis** (tables + interpretation); multi-analysis reports with embedded figures are planned
+- **Multi-analysis reports** (v0.3.7): click "Export Word report" on a wizard result or in the chat page, select several steps and get one Word document with section headings, three-line tables, AI interpretations and captioned figures; degrades to a multi-section HTML report when OfficeCLI is unavailable
+- Single-analysis export (the wizard's "Export Report") is retained; table titles, headers and notes follow the interface language (English in the English UI, v0.3.7 D07)
+- Figures are the PlotViewer's 300 DPI PNGs (1800×1200, inserted 6 in wide in reports)
 
 ### 🌐 Multi-language
 - Supports **Simplified Chinese** and **English** interfaces
 - Defaults to the system language (Chinese locale → Chinese, otherwise English)
 - Manual language switch within the app (Settings page)
+- Table titles / headers / notes / diagnostics are produced through parser i18n (v0.3.7 D07); Word tables exported from the English UI are English as well
 - Language-pack architecture for easy extension to more languages
 
 ## Tech Stack
@@ -279,7 +318,8 @@ r-workbench/
 │   │       ├── services/        # Service layer (AI/R/data/plots)
 │   │       └── styles/          # CSS styles
 │   └── shared/                  # Shared type definitions
-│       └── types.ts
+│       ├── types.ts
+│       └── docxReport.ts      # multi-analysis report IPC contract (v0.3.7)
 ├── resources/                   # App resources
 ├── config/                      # All toolchain config (moved out of root in v0.3.3)
 │   ├── electron.vite.config.ts  # electron-vite config
@@ -313,12 +353,15 @@ distributions, matrix algebra, second R packages). **1215 assertions** across al
 ```bash
 # Run validation (requires R >= 4.2; base R is enough, psych::alpha is used as an extra
 # cross-check when psych is installed)
-Rscript scripts/validate/run_validation.R
+npm run validate:stat
 
 # Reverse self-check: inject errors into the oracles and confirm the assertions
 # really turn red and the exit code is 1
-Rscript scripts/validate/prove_failure_ability.R
+npm run validate:oracle-failure
 ```
+
+> Even when R's `bin` directory is not on PATH: `validate:stat` searches common install locations
+> (such as `Program Files\R\R-*` on Windows), or set the `RSCRIPT` environment variable to the Rscript path (v0.3.7 D21).
 
 The script **exits non-zero when any assertion fails**, so it works directly as a CI gate, and
 it captures R's stderr so that "warning-only" defects such as `sprintf` argument mismatches

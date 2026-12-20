@@ -1,27 +1,30 @@
-import { useState, useRef, useEffect, useCallback } from 'react'
+import { useState, useRef, useEffect, useCallback, useMemo } from 'react'
 import { useTranslation } from 'react-i18next'
 import { METHODS } from '../data/methodRegistry'
 import { useAI } from '../contexts/AIContext'
 import { useData } from '../contexts/DataContext'
 import { useR } from '../contexts/RContext'
+import { useAnalysisSteps } from '../contexts/AnalysisStepsContext'
 import { RService } from '../services/rService'
 import { datasetToCSV } from '../services/dataService'
 import { parseROutput } from '../services/resultParser'
+import { parserTranslator } from '../services/parserTranslate'
 import { generateInterpretation } from '../services/interpretService'
-import ThreeLineTable from '../components/ThreeLineTable'
+import { buildDataContextSummary } from '../services/dataContext'
+import { buildStepsContext, createAnalysisStep } from '../services/analysisSteps'
+import AnalysisStepCard from '../components/AnalysisStepCard'
+import ReportExportButton from '../components/ReportExportButton'
 import type { AnalysisResult } from '../services/rService'
 
-/** 消息类型 */
+/** 消息类型（v0.3.7：执行产物统一进 AnalysisStep，消息只保留 stepId 引用） */
 interface Message {
   id: string
   role: 'user' | 'assistant' | 'system'
   content: string
   rCode?: string
-  rResult?: AnalysisResult
-  /** 解析后的三线表 */
-  parsedTables?: Array<{ title?: string; headers: string[]; rows: (string | number)[][]; note?: string }>
-  /** AI 解读 */
-  interpretation?: string
+  /** 关联的 AnalysisStep（T50）；未执行 / 执行中时为 undefined */
+  stepId?: string
+  /** AI 解读生成中（T51：卡片内的解读异步回填） */
   interpretLoading?: boolean
   isExecuting?: boolean
   timestamp: number
@@ -52,8 +55,10 @@ export default function ChatPage() {
   const textareaRef = useRef<HTMLTextAreaElement>(null)
   const abortRef = useRef<AbortController | null>(null)
   const { service: ai, isConfigured } = useAI()
-  const { dataset, hasData } = useData()
+  const { dataset, hasData, profile } = useData()
   const { status: rStatus, error: rError } = useR()
+  const { steps, addStep, updateStep } = useAnalysisSteps()
+  const stepMap = useMemo(() => new Map(steps.map((s) => [s.id, s])), [steps])
   /**
    * AI 自动执行（v0.3.0 / T39）。
    *
@@ -90,14 +95,20 @@ export default function ChatPage() {
     messagesEndRef.current?.scrollIntoView({ behavior: 'smooth' })
   }, [messages])
 
-  // 获取数据上下文
+  /**
+   * 数据 + 增量分析上下文（v0.3.7 / T52，含 D20）。
+   *
+   * 旧实现只传 name/type/有效样本数，模型看不到分布、也没有数据预览；
+   * 而 v0.3.5 的 DatasetProfile 已经算好、只是没接（D20）。
+   * 另外，之前执行过的 AnalysisStep 摘要也一并注入：下一轮 AI 能看到上轮 t 值 / p 值 /
+   * 诊断警告，从而「基于上轮结果继续分析」——这是 v0.3.7「增量分析」的核心。
+   */
   const getDataContext = useCallback((): string | undefined => {
     if (!dataset) return undefined
-    const colDescs = dataset.columnInfo.map(
-      (c) => `  - ${c.name} (${c.type === 'numeric' ? t('chat.typed.numeric') : t('chat.typed.categorical')}, ${t('chat.validCount', { n: c.total - c.missing })})`
-    )
-    return `数据集: ${dataset.dataset.name}\n行数: ${dataset.rows.length}\n列数: ${dataset.headers.length}\n变量:\n${colDescs.join('\n')}`
-  }, [dataset, t])
+    const dataSummary = buildDataContextSummary(dataset, profile)
+    const stepsSummary = buildStepsContext(steps)
+    return [dataSummary, stepsSummary].filter(Boolean).join('\n\n') || undefined
+  }, [dataset, profile, steps])
 
   const handleSend = async () => {
     const trimmed = input.trim()
@@ -190,25 +201,18 @@ export default function ChatPage() {
     abortRef.current?.abort()
   }
 
-  // 执行 R 代码
+  // 执行 R 代码（v0.3.7：产物统一收进 AnalysisStep，供步骤卡片 / 增量上下文 / 报告使用）
   const handleExecuteR = async (msgId: string, code: string) => {
     if (!hasData) {
-      setMessages((prev) =>
-        prev.map((m) =>
-          m.id === msgId
-            ? {
-                ...m,
-                rResult: {
-                  success: false,
-                  output: '',
-                  tables: [],
-                  plots: [],
-                  errors: [t('chat.needData')]
-                }
-              }
-            : m
-        )
-      )
+      const step = createAnalysisStep({
+        source: 'chat',
+        method: 'unknown',
+        rCode: code,
+        success: false,
+        errors: [t('chat.needData')]
+      })
+      addStep(step)
+      setMessages((prev) => prev.map((m) => (m.id === msgId ? { ...m, stepId: step.id } : m)))
       return
     }
 
@@ -236,38 +240,38 @@ export default function ChatPage() {
       }
     }
 
-    // 解析为三线表
-    let parsedTables: Message['parsedTables'] = undefined
-    let interpretation = ''
+    // 解析（成功且有输出时）
+    const parsed = result.success && result.output ? parseROutput(result.output, parserTranslator) : null
 
-    try {
-      if (result.success && result.output) {
-        const parsed = parseROutput(result.output)
-        if (parsed.tables.length > 0) {
-          parsedTables = parsed.tables
+    // T50：无论成功失败都记录 step —— 失败也是一种步骤，下一轮 AI 能看到错误并修正
+    const step = createAnalysisStep({
+      source: 'chat',
+      method: parsed?.type || 'unknown',
+      rCode: code,
+      result: result.output,
+      success: result.success,
+      errors: result.errors,
+      warnings: result.warnings ?? [],
+      tables: parsed?.tables ?? [],
+      diagnostics: parsed?.diagnostics ?? [],
+      keyValues: parsed?.keyValues ?? {}
+    })
+    addStep(step)
+    setMessages((prev) =>
+      prev.map((m) => (m.id === msgId ? { ...m, stepId: step.id, isExecuting: false } : m))
+    )
 
-          // 自动触发 AI 解读
-          if (isConfigured) {
-            setMessages((prev) =>
-              prev.map((m) => (m.id === msgId ? { ...m, rResult: result, isExecuting: false, parsedTables, interpretLoading: true } : m))
-            )
-            try {
-              interpretation = await generateInterpretation(parsed)
-            } catch {
-              interpretation = ''
-            }
-          }
-        }
+    // 自动触发 AI 解读（有表且已配置 AI）——生成后回填到同一个 step 上
+    if (result.success && parsed && parsed.tables.length > 0 && isConfigured) {
+      setMessages((prev) => prev.map((m) => (m.id === msgId ? { ...m, interpretLoading: true } : m)))
+      try {
+        const interpretation = await generateInterpretation(parsed)
+        if (interpretation) updateStep(step.id, { interpretation })
+      } catch {
+        // 解读失败不影响已产出的步骤 / 表格
+      } finally {
+        setMessages((prev) => prev.map((m) => (m.id === msgId ? { ...m, interpretLoading: false } : m)))
       }
-    } finally {
-      // 无论解析或 AI 解读是否抛异常，都必须复位执行状态
-      setMessages((prev) =>
-        prev.map((m) =>
-          m.id === msgId
-            ? { ...m, rResult: result, isExecuting: false, parsedTables, interpretation, interpretLoading: false }
-            : m
-        )
-      )
     }
   }
 
@@ -329,6 +333,8 @@ export default function ChatPage() {
           />
           {t('chat.autoRun')}
         </label>
+        {/* v0.3.7 / T53：多分析报告（把本会话步骤导出为一份 Word，含图） */}
+        <ReportExportButton style={{ flexShrink: 0 }} />
       </div>
 
       {/* 消息列表 */}
@@ -346,8 +352,8 @@ export default function ChatPage() {
                 msg.content
               )}
 
-              {/* R 代码块 */}
-              {msg.rCode && (
+              {/* R 代码块（仅尚未执行时显示：autoRun 关闭 / 等待用户点「执行」） */}
+              {msg.rCode && !msg.stepId && (
                 <div style={{ marginTop: 12 }}>
                   <div
                     style={{
@@ -380,94 +386,17 @@ export default function ChatPage() {
                 </div>
               )}
 
-              {/* R 执行结果 */}
-              {msg.rResult && (
-                <div style={{ marginTop: 12 }}>
-                  <div
-                    style={{
-                      fontSize: 12,
-                      fontWeight: 600,
-                      marginBottom: 8,
-                      color: msg.rResult.success ? 'var(--success)' : 'var(--error)'
-                    }}
-                  >
-                    {msg.rResult.success ? t('chat.analyzeDone') : t('chat.analyzeFailed')}
-                  </div>
+              {/* T50/T51：执行产物统一进 AnalysisStep，用步骤卡片展示
+                  （参数 / 代码 / 三线表 / 诊断与警告 / 图表 / AI 解读 / 原始输出） */}
+              {msg.stepId && stepMap.get(msg.stepId) && (
+                <AnalysisStepCard step={stepMap.get(msg.stepId)!} defaultOpen />
+              )}
 
-                  {/* 三线表展示 */}
-                  {msg.parsedTables && msg.parsedTables.length > 0 && (
-                    <div style={{ marginBottom: 8 }}>
-                      {msg.parsedTables.map((table, i) => (
-                        <ThreeLineTable
-                          key={i}
-                          title={table.title}
-                          headers={table.headers}
-                          rows={table.rows}
-                          note={table.note}
-                        />
-                      ))}
-                    </div>
-                  )}
-
-                  {/* AI 解读 */}
-                  {msg.interpretLoading && (
-                    <div className="result-interpretation" style={{ marginTop: 8 }}>
-                      <h4>{t('chat.ai.title')}</h4>
-                      <p style={{ opacity: 0.6 }}>{t('chat.ai.generating')}</p>
-                    </div>
-                  )}
-                  {msg.interpretation && !msg.interpretLoading && (
-                    <div className="result-interpretation" style={{ marginTop: 8 }}>
-                      <h4>{t('chat.interpretation.title')}</h4>
-                      <p>{msg.interpretation}</p>
-                    </div>
-                  )}
-
-                  {/* 原始输出（折叠） */}
-                  {msg.rResult.output && (
-                    <details style={{ marginTop: 8 }}>
-                      <summary style={{ cursor: 'pointer', fontSize: 12, color: 'var(--text-tertiary)' }}>
-                        {t('chat.viewOutput')}
-                      </summary>
-                      <pre
-                        style={{
-                          background: msg.rResult.success ? '#0f172a' : '#1a0000',
-                          fontSize: 13,
-                          whiteSpace: 'pre-wrap',
-                          marginTop: 4
-                        }}
-                      >
-                        <code>{msg.rResult.output}</code>
-                      </pre>
-                    </details>
-                  )}
-
-                  {/* 错误信息 */}
-                  {!msg.rResult.success && msg.rResult.errors.length > 0 && (
-                    <pre style={{ background: '#1a0000', fontSize: 13, whiteSpace: 'pre-wrap' }}>
-                      <code>{msg.rResult.errors.join('\n')}</code>
-                    </pre>
-                  )}
-
-                  {/* R 警告：v0.2.6 起从 stderr 上浮（"卡方近似可能不正确"、
-                      "存在结点，无法计算精确 p 值" 等统计警告必须让用户看到） */}
-                  {msg.rResult.warnings && msg.rResult.warnings.length > 0 && (
-                    <div style={{ marginTop: 8 }}>
-                      <div style={{ fontSize: 12, color: 'var(--warning)', fontWeight: 600 }}>
-                        ⚠️ {t('chat.warnings', { count: msg.rResult.warnings.length })}
-                      </div>
-                      <pre
-                        style={{
-                          background: 'var(--warning-bg)',
-                          fontSize: 12,
-                          whiteSpace: 'pre-wrap',
-                          marginTop: 4
-                        }}
-                      >
-                        <code>{msg.rResult.warnings.join('\n')}</code>
-                      </pre>
-                    </div>
-                  )}
+              {/* AI 解读生成中（完成后回填到卡片内） */}
+              {msg.interpretLoading && (
+                <div className="result-interpretation" style={{ marginTop: 8 }}>
+                  <h4>{t('chat.ai.title')}</h4>
+                  <p style={{ opacity: 0.6 }}>{t('chat.ai.generating')}</p>
                 </div>
               )}
             </div>

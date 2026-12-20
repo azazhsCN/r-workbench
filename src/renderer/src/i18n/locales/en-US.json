@@ -401,7 +401,8 @@
     "option.cfaFactors.n1": "1 factor",
     "option.cfaFactors.n2": "2 factors",
     "option.cfaFactors.n3": "3 factors",
-    "option.cfaFactors.n4": "4 factors"
+    "option.cfaFactors.n4": "4 factors",
+    "precondition.title": "Pre-check failed"
   },
   "chat": {
     "welcome": "Hi! I'm the AI data-analysis assistant of R Workbench. 🎯\n\n**What I can do ({COUNT} methods):**\n{METHOD_LIST}\n\n**Getting started:**\n1. Import your data on the Data page first\n2. Then describe your analysis needs in plain language\n\nTry: **Run a descriptive analysis for me**",
@@ -524,6 +525,987 @@
     "error": "Error",
     "success": "Success",
     "export": "Export",
-    "download": "Download"
+    "download": "Download",
+    "tip": "Tip"
+  },
+  "parser": {
+    "cfa": {
+      "fit": {
+        "row": {
+          "nullChi2": "Null model χ²",
+          "nullDf": "Null model df"
+        }
+      }
+    },
+    "criterion": {
+      "cfiTli": "≥ .90 acceptable, ≥ .95 good",
+      "chisqDf": "< 3 acceptable, < 2 good",
+      "cviThreshold": "Threshold by number of experts (n ≤ 5: 1.00 / 6–8: 0.83 / n ≥ 9: 0.78)",
+      "harmanRule": "First component below the threshold and more than one component with eigenvalue > 1",
+      "harmanThresholdSource": "Fixed by contract and reported by R",
+      "nullSource": "Denominator source for CFI / TLI",
+      "pGreater05": "p > .05 indicates no significant misfit between model and data",
+      "rmsea": "≤ .08 acceptable, ≤ .06 good",
+      "smallerBetter": "Smaller is better",
+      "srmr": "≤ .08 good"
+    },
+    "cvi": {
+      "verdict": {
+        "excellent": "Excellent",
+        "fair": "Fair",
+        "good": "Good",
+        "revise": "Needs revision"
+      }
+    },
+    "diag": {
+      "assumption": {
+        "varianceHomogeneity": "{method} test of homogeneity of variance"
+      },
+      "bartlett": {
+        "label": "Bartlett test of sphericity"
+      },
+      "cfaNote": {
+        "label": "CFA note"
+      },
+      "chiSquareApplicability": {
+        "label": "Chi-square applicability"
+      },
+      "cviNote": {
+        "label": "CVI note"
+      },
+      "dataQuality": {
+        "detail": " — {detail}",
+        "kind": {
+          "constant": "Constant column",
+          "high_missing": "High missingness",
+          "out_of_range": "Out of range",
+          "outlier": "Extreme value"
+        },
+        "kindSuffix": " ({kind})",
+        "label": "Data quality{kind}: {column}",
+        "value": "{count} issue(s){detail}"
+      },
+      "harmanNote": {
+        "label": "Harman test note"
+      },
+      "kmo": {
+        "label": "KMO sampling adequacy"
+      },
+      "method": {
+        "label": "Test method"
+      },
+      "missingHandling": {
+        "label": "Missing value handling"
+      },
+      "muInCi": {
+        "label": "Test value falls within the 95% CI"
+      },
+      "nFactor": {
+        "label": "Number of factors extracted"
+      },
+      "residNormality": {
+        "label": "Residual normality (Shapiro-Wilk)"
+      },
+      "reversed": {
+        "label": "Reverse-scored items"
+      }
+    },
+    "med": {
+      "effect": {
+        "direct": "Direct effect c′",
+        "indirect": "Indirect effect a×b",
+        "propMediated": "Proportion mediated",
+        "total": "Total effect c"
+      },
+      "path": {
+        "a": "a: X → M",
+        "b": "b: M → Y (controlling for X)",
+        "cPrime": "c′: X → Y (controlling for M)",
+        "cTotal": "c: X → Y (total effect)"
+      },
+      "std": {
+        "a": "a (standardized)",
+        "b": "b (standardized)",
+        "cPrime": "c′ (standardized)",
+        "indirect": "Indirect effect (standardized)"
+      }
+    },
+    "mm": {
+      "model": {
+        "m": "{name} equation (mediator)",
+        "y": "{name} equation (outcome)"
+      },
+      "term": {
+        "intercept": "Intercept",
+        "m": "{name} (mediator b)",
+        "w": "{name} (moderator)",
+        "x": "{name} (independent variable)",
+        "xw": "{x} × {w} (interaction a4)"
+      }
+    },
+    "mod": {
+      "centered": {
+        "centered": "{x} and {w} were mean-centered",
+        "uncentered": "Not centered ({x} and {w} remain on their original scales)",
+        "undeclared": "Whether variables were mean-centered was not declared by R"
+      },
+      "jn": {
+        "aboveUpper": "Significant (above the upper bound)",
+        "belowLower": "Significant (below the lower bound)",
+        "fullRange": "Significant across the full range",
+        "oneBoundary": "One boundary (significant on the other side)",
+        "significant": "Significant",
+        "within": "Significant (within the interval)"
+      },
+      "model": {
+        "adjR2": "Adjusted for the number of parameters",
+        "deltaR2": "ΔR² (adding the interaction term)",
+        "deltaR2Note": "Comparison model: main effects only, Y ~ X + W",
+        "r2": "Explained variance of the model with the interaction"
+      },
+      "term": {
+        "intercept": "Intercept",
+        "w": "{name} (moderator)",
+        "x": "{name} (independent variable)",
+        "xw": "{x} × {w} (interaction term)"
+      }
+    },
+    "row": {
+      "cvi": {
+        "scviAve": "S-CVI/Ave (average I-CVI)",
+        "scviUa": "S-CVI/UA (proportion of universally agreed items)",
+        "thresholdMet": "All items meet the I-CVI threshold?",
+        "totalItems": "Total items: {count}",
+        "unanimousCount": "Number of unanimously agreed items"
+      },
+      "efa": {
+        "bartlettChi2": "Bartlett test of sphericity χ²",
+        "bartlettDf": "Bartlett degrees of freedom (df)",
+        "factor": "Factor {index}",
+        "kmo": "Kaiser-Meyer-Olkin measure of sampling adequacy"
+      },
+      "harman": {
+        "factorsGt1": "Number of components with eigenvalue > 1",
+        "firstPct": "Variance explained by the first component",
+        "items": "Number of items",
+        "noSevereBias": "No serious common method bias detected?",
+        "threshold": "Decision threshold",
+        "validSample": "Valid sample"
+      },
+      "hier": {
+        "block": "Block {index}"
+      },
+      "logit": {
+        "coxSnell": "Cox-Snell pseudo-R²",
+        "df": "Degrees of freedom",
+        "lrChi2": "Likelihood-ratio test χ²",
+        "lrP": "Likelihood-ratio test p",
+        "mcfadden": "McFadden pseudo-R²",
+        "nagelkerke": "Nagelkerke pseudo-R²",
+        "threshold": "Threshold {index}"
+      },
+      "mm": {
+        "seBootstrap": "SE (bootstrap)"
+      },
+      "mod": {
+        "adjR2": "Adjusted R²"
+      }
+    },
+    "significance": {
+      "anovaDifference": "p < .05, the group difference is significant.",
+      "association": "p < .05, the association is significant.",
+      "correlation": "p < .05, the correlation is significant.",
+      "difference": "p < .05, the difference is significant.",
+      "noAnovaDifference": "p ≥ .05, the group difference is not significant.",
+      "noAssociation": "p ≥ .05, the association is not significant.",
+      "noCorrelation": "p ≥ .05, the correlation is not significant.",
+      "noDifference": "p ≥ .05, the difference is not significant.",
+      "noPairedDifference": "p ≥ .05, the difference between the two measurements is not significant.",
+      "pairedDifference": "p < .05, the difference between the two measurements is significant."
+    },
+    "table": {
+      "anova": {
+        "groups": {
+          "headers": {
+            "0": "Group",
+            "1": "N",
+            "2": "M",
+            "3": "SD"
+          },
+          "note": "Note: M = mean, SD = standard deviation.",
+          "title": "Table {index}. Group descriptive statistics"
+        },
+        "posthoc": {
+          "headers": {
+            "0": "Comparison",
+            "1": "Difference",
+            "2": "CI lower",
+            "3": "CI upper",
+            "4": "p"
+          },
+          "note": "Note: Tukey HSD corrects for multiple comparisons.",
+          "title": "Table {index}. Post hoc multiple comparisons (Tukey HSD)"
+        },
+        "result": {
+          "headers": {
+            "0": "Source",
+            "1": "Df",
+            "2": "SS",
+            "3": "MS",
+            "4": "F",
+            "5": "p"
+          },
+          "note": "Note: η² is the effect size; {significance}",
+          "title": "Table {index}. One-way ANOVA results"
+        }
+      },
+      "cfa": {
+        "factorCorrelation": {
+          "headers": {
+            "0": "Factor pair",
+            "1": "Correlation",
+            "2": "SE",
+            "3": "z",
+            "4": "p"
+          },
+          "note": "Note: Excessively high inter-factor correlations (e.g., > .85) suggest inadequate discriminant validity, as two factors may measure the same construct. The discriminant validity criterion is √AVE > the correlation between that factor and the other factors (see the table below).",
+          "title": "Table {index}. Inter-factor correlations"
+        },
+        "fit": {
+          "headers": {
+            "0": "Index",
+            "1": "Value",
+            "2": "Reference criterion"
+          },
+          "note": "Note: The χ² test is sensitive to sample size and is almost always significant in large samples; interpret it together with CFI / TLI / RMSEA / SRMR. CFI and TLI are derived from the null-model (independence-model) chi-square; when df ≤ 0 (just-identified or under-identified), CFI = TLI = 1 and RMSEA = 0.",
+          "title": "Table {index}. Model fit indices"
+        },
+        "loadings": {
+          "headers": {
+            "0": "Item",
+            "1": "Factor",
+            "2": "Standardized loading",
+            "3": "Unstandardized loading",
+            "4": "SE",
+            "5": "z",
+            "6": "p",
+            "7": "R²"
+          },
+          "note": "Note: Standardized loading = λ / √σ_jj; R² = standardized loading², the proportion of item variance explained by the factor. SE / z / p are the delta-method standard error and Wald test for the standardized loading. The factor structure was derived from an EFA on the same dataset (exploratory and confirmatory analyses are not independent); ideally it should be re-examined in an independent sample before reporting.",
+          "title": "Table {index}. Standardized factor loadings"
+        },
+        "reliability": {
+          "headers": {
+            "0": "Factor",
+            "1": "CR",
+            "2": "AVE",
+            "3": "√AVE"
+          },
+          "note": "Note: CR = (Σλ)² / ((Σλ)² + Σθ), AVE = Σλ² / (Σλ² + Σθ), where λ is the standardized loading. CR ≥ .70 and AVE ≥ .50 are common criteria; discriminant validity is supported when √AVE exceeds the factor's correlations with other factors.",
+          "title": "Table {index}. Composite reliability and average variance extracted"
+        }
+      },
+      "chisquare": {
+        "result": {
+          "headers": {
+            "0": "χ²",
+            "1": "df",
+            "2": "p",
+            "3": "Cramér's V"
+          },
+          "note": "Note: {significance}",
+          "title": "Table {index}. Chi-square test results"
+        }
+      },
+      "correlation": {
+        "result": {
+          "headers": {
+            "0": "{estimate}",
+            "1": "p",
+            "2": "N",
+            "3": "95% CI lower",
+            "4": "95% CI upper"
+          },
+          "note": "Note: {estimate} is the {method} correlation coefficient. {significance}",
+          "title": "Table {index}. Correlation analysis results"
+        }
+      },
+      "cvi": {
+        "item": {
+          "headers": {
+            "0": "Item",
+            "1": "Experts rating relevant",
+            "2": "Total experts",
+            "3": "I-CVI",
+            "4": "Modified kappa",
+            "5": "Pc",
+            "6": "Verdict"
+          },
+          "note": "Note: I-CVI = number of experts rating ≥ 3 / total experts; Pc = C(n, A)/2^n (A = ceiling(threshold × n)); modified kappa k* = (I-CVI − Pc)/(1 − Pc). The acceptable lower bound for I-CVI depends on the number of experts: n ≤ 5 → 1.00, 6 ≤ n ≤ 8 → 0.83, n ≥ 9 → 0.78. Verdicts follow Cicchetti & Sparrow: excellent (k* > .74), good (.60–.74), fair (.40–.60), needs revision (< .40).",
+          "title": "Table {index}. Item-level content validity indices and modified kappa"
+        },
+        "summary": {
+          "headers": {
+            "0": "Index",
+            "1": "Value",
+            "2": "Recommended criterion"
+          },
+          "note": "Note: S-CVI/Ave is the mean of item-level I-CVIs; S-CVI/UA is the proportion of items rated relevant by all experts. The 'threshold met' field is determined by R using the threshold table for the number of experts and passed through; the interface and export should not reinterpret it.",
+          "title": "Table {index}. Scale-level content validity summary"
+        }
+      },
+      "descriptive": {
+        "headers": {
+          "0": "Variable",
+          "1": "N",
+          "2": "M",
+          "3": "SD",
+          "4": "Min",
+          "5": "Max",
+          "6": "Median",
+          "7": "Missing"
+        },
+        "note": "Note: M = mean, SD = standard deviation, N = valid sample size, Missing = number of missing values.",
+        "title": "Table {index}. Descriptive statistics"
+      },
+      "efa": {
+        "kmo": {
+          "headers": {
+            "0": "Test",
+            "1": "Statistic",
+            "2": "Verdict/p"
+          },
+          "note": "Note: KMO > .80 indicates suitability for factor analysis; a significant Bartlett test (p < .05) indicates correlations among variables and supports dimension reduction.",
+          "title": "Table {index}. KMO and Bartlett's test of sphericity"
+        },
+        "loadings": {
+          "note": "Note: Principal component extraction with varimax rotation. Absolute loadings ≥ .40 are treated as salient. 'Communality' is the proportion of variance in an item explained by the common factors.",
+          "title": "Table {index}. Rotated factor loading matrix"
+        },
+        "variance": {
+          "headers": {
+            "0": "Factor",
+            "1": "Eigenvalue",
+            "2": "% of variance",
+            "3": "Cumulative %"
+          },
+          "note": "Note: Factors are extracted by principal component analysis; the number of factors follows the Kaiser criterion (eigenvalue > 1).",
+          "title": "Table {index}. Variance explained"
+        }
+      },
+      "frequency": {
+        "table": {
+          "headers": {
+            "0": "Category",
+            "1": "Frequency",
+            "2": "% of valid",
+            "3": "% of total"
+          },
+          "note": "Note: Valid N = {valid}, missing = {missing}.",
+          "title": "Table {index}. Frequency distribution: {variable}"
+        }
+      },
+      "harman": {
+        "eigen": {
+          "headers": {
+            "0": "Component",
+            "1": "Eigenvalue",
+            "2": "% of variance",
+            "3": "Cumulative %"
+          },
+          "note": "Note: Unrotated principal component analysis; only components with eigenvalues > 1 are listed (Kaiser criterion).",
+          "title": "Table {index}. Eigenvalues and variance explained (unrotated principal components)"
+        },
+        "summary": {
+          "headers": {
+            "0": "Index",
+            "1": "Value",
+            "2": "Criterion"
+          },
+          "note": "Note: Harman's single-factor test has low sensitivity and serves only as a preliminary screening; it cannot establish the absence of common method bias. Confirmatory conclusions should combine the marker-variable approach or a comparison of one-factor and multi-factor CFA models.",
+          "title": "Table {index}. Common method bias assessment"
+        }
+      },
+      "hierarchicalRegression": {
+        "coefficients": {
+          "headers": {
+            "0": "Block",
+            "1": "Variable",
+            "2": "b",
+            "3": "SE",
+            "4": "t",
+            "5": "p"
+          },
+          "note": "Note: Coefficients are taken from the step at which the variable first entered the model, which are the same point estimates as in the final model (the point-estimate meaning of a regression coefficient does not change when later variables are added, though its SE does).",
+          "title": "Table {index}. Regression coefficients of newly entered variables by block"
+        },
+        "models": {
+          "headers": {
+            "0": "Block",
+            "1": "Variables entered",
+            "2": "R²",
+            "3": "Adjusted R²",
+            "4": "ΔR²",
+            "5": "ΔF",
+            "6": "Δdf",
+            "7": "p"
+          },
+          "note": "Note: ΔR² is the incremental explanatory power of the block relative to the previous block's model; ΔF tests its significance. All blocks are fitted on the same sample, and ΣΔR² equals the final model's R² (self-checked on the R side). The order of blocks is specified by the user; different orders change each block's ΔR² by definition of hierarchical regression and are not an error.",
+          "title": "Table {index}. Hierarchical regression: block-by-block model comparison"
+        }
+      },
+      "logisticRegression": {
+        "coefficients": {
+          "headers": {
+            "0": "Variable",
+            "1": "b",
+            "2": "SE",
+            "3": "z",
+            "4": "p",
+            "5": "OR = exp(b)",
+            "6": "OR 95% CI"
+          },
+          "note": {
+            "binary": "Note: OR > 1 indicates that the odds of the event increase as the predictor increases; a 95% CI for OR that includes 1 is equivalent to p > .05.",
+            "ordinal": "Note: Ordinal logistic regression uses the proportional odds model (assuming a common slope for each predictor across thresholds), so no intercept is reported (it is absorbed into the thresholds and is not separately identifiable). b > 0 indicates that larger values of the predictor are associated with higher categories. OR is the cumulative odds ratio."
+          },
+          "title": "Table {index}. Regression coefficients and odds ratios"
+        },
+        "fit": {
+          "headers": {
+            "0": "Index",
+            "1": "Value"
+          },
+          "note": "Note: Pseudo-R² values in logistic regression (McFadden / Cox-Snell / Nagelkerke) cannot be interpreted as 'the proportion of variance explained' the way R² is in linear regression; they are only for relative comparison between models.",
+          "title": "Table {index}. Model fit and overall test"
+        },
+        "levels": {
+          "headers": {
+            "0": "Index",
+            "1": "Category",
+            "2": "Frequency"
+          },
+          "note": "Note: When the smallest category has fewer than 5 observations, logistic regression estimates are highly unstable (very large standard errors), and the results should not be used as a basis for conclusions.",
+          "title": "Table {index}. Distribution of dependent-variable levels"
+        },
+        "proportionalOdds": {
+          "headers": {
+            "0": "Variable",
+            "thresholdSlope": "Slope at threshold {index}"
+          },
+          "note": "Note: The proportional odds model assumes that the slope of each predictor is the same across thresholds. This table estimates a separate binary logit for each threshold; large differences in the slopes of the same predictor across thresholds suggest that the assumption may not hold, in which case the model's conclusions are unreliable. Consider multinomial logistic regression or collapsing the dependent variable into a binary outcome. This is a descriptive check, not a formal statistical test.",
+          "title": "Table {index}. Proportional odds assumption check"
+        },
+        "thresholds": {
+          "headers": {
+            "0": "Threshold",
+            "1": "Estimate",
+            "2": "SE"
+          },
+          "note": "Note: Thresholds are cut points on the cumulative logit scale used to divide the continuous latent variable into ordered categories; their numerical values are usually not interpreted directly.",
+          "title": "Table {index}. Category threshold estimates"
+        }
+      },
+      "mediation": {
+        "effects": {
+          "headers": {
+            "0": "Effect",
+            "1": "Estimate",
+            "2": "SE",
+            "3": "CI lower",
+            "4": "CI upper",
+            "5": "CI method",
+            "6": "CI includes 0?"
+          },
+          "note": "Note: Indirect effect = a×b; direct effect = c′; total effect = c = c′ + a·b. The CI is a bootstrap percentile interval (the primary basis for inference); the Sobel test is only a normal-approximation comparison. Bootstrap configuration: {bootstrap}. 'CI includes 0' is read directly from whether the interval endpoints cover 0: including 0 means the effect is indistinguishable from 0 at that confidence level; the proportion mediated is not interpretable when the total effect is near 0 (the contract requires NA rather than Inf).",
+          "title": "Table {index}. Effect decomposition and bootstrap confidence intervals"
+        },
+        "paths": {
+          "headers": {
+            "0": "Path",
+            "1": "Coefficient",
+            "2": "SE",
+            "3": "t",
+            "4": "p"
+          },
+          "note": "Note: a is the regression coefficient of X → M; b is the coefficient of M → Y controlling for X; c′ is the coefficient of X → Y controlling for M; c is the simple regression coefficient of X → Y. These must satisfy c = c′ + a·b (tolerance 1e-10); failure of this identity indicates a model specification or output error.",
+          "title": "Table {index}. Mediation model path coefficients"
+        },
+        "standardized": {
+          "headers": {
+            "0": "Path",
+            "1": "Standardized coefficient"
+          },
+          "note": "Note: Obtained by z-standardizing X / M / Y and re-estimating the two regressions; used to compare the relative magnitude of effects across variables. Standardized indirect effect = a_std × b_std.",
+          "title": "Table {index}. Standardized path coefficients"
+        }
+      },
+      "moderatedMediation": {
+        "coefficients": {
+          "headers": {
+            "0": "Equation",
+            "1": "Term",
+            "2": "Coefficient",
+            "3": "SE",
+            "4": "t",
+            "5": "p"
+          },
+          "note": "Note: Mediator equation: {m} = a1 + a2·{x} + a3·{w} + a4·({x}·{w}); outcome equation: {y} = c′ + b·{m} + c·{x}. a4 is the moderation coefficient of {w} on the {x} → {m} path, and b is the coefficient of {m} → {y}.",
+          "title": "Table {index}. Coefficients of the two regression equations"
+        },
+        "conditional": {
+          "headers": {
+            "0": "W level",
+            "1": "W value",
+            "2": "Conditional a",
+            "3": "Conditional indirect effect",
+            "4": "CI lower",
+            "5": "CI upper",
+            "6": "CI includes 0?"
+          },
+          "note": "Note: Conditional indirect effect = (a2 + a4·W)·b, evaluated at W = mean − 1 SD / mean / mean + 1 SD. 'CI includes 0' is read directly from whether the interval endpoints cover 0. A significant index does not imply significance at every level: the index may be significant while a particular level is not. Report intervals level by level; do not report only the index.",
+          "title": "Table {index}. Conditional indirect effects at each level of {w}"
+        },
+        "index": {
+          "bootstrapSuffix": " Bootstrap configuration: {bootstrap}.",
+          "headers": {
+            "0": "Index",
+            "1": "Value",
+            "2": "CI lower",
+            "3": "CI upper",
+            "4": "CI includes 0?"
+          },
+          "note": "Note: Index of moderated mediation = a4 × b; it quantifies how much the indirect effect changes per one-unit change in the moderator. Its confidence interval must come from bootstrapping (percentile), not merely the Sobel normal approximation. Whether the index is significant answers whether moderation acts on the mediation pathway; it does not mean that the conditional indirect effect is significant at every level of W — the two must be reported separately.",
+          "title": "Table {index}. Index of moderated mediation"
+        }
+      },
+      "moderation": {
+        "coefficients": {
+          "headers": {
+            "0": "Term",
+            "1": "Coefficient",
+            "2": "SE",
+            "3": "t",
+            "4": "p"
+          },
+          "note": "Note: The model is {y} = b0 + b1·{x} + b2·{w} + b3·({x}·{w}). The coefficient of the interaction term (x × w) is b3; its significance indicates whether a moderation effect exists. {centered}.",
+          "title": "Table {index}. Moderation regression coefficients"
+        },
+        "johnsonNeyman": {
+          "headers": {
+            "0": "Region",
+            "1": "Lower bound",
+            "2": "Upper bound"
+          },
+          "note": "Note: The Johnson-Neyman method identifies regions of {w} where the simple slope is significant; outside these regions the moderation effect is not significant at that value. If the computation fails, R skips this table; this is not treated as an error.",
+          "title": "Table {index}. Johnson-Neyman regions of significance"
+        },
+        "model": {
+          "headers": {
+            "0": "Index",
+            "1": "Value",
+            "2": "Description",
+            "3": "p"
+          },
+          "note": "Note: The comparison model for ΔR² / ΔF contains only the main effects (Y ~ X + W); the current model is Y ~ X * W, so ΔR² is the explanatory power contributed by the interaction term. The p value of ΔF and the p value of the interaction coefficient are two presentations of the same model and must agree in direction. {centered}.",
+          "title": "Table {index}. Model explanatory power and incremental test of the interaction"
+        },
+        "simpleSlopes": {
+          "headers": {
+            "0": "W level",
+            "1": "W value",
+            "2": "Simple slope",
+            "3": "SE",
+            "4": "t",
+            "5": "p"
+          },
+          "note": "Note: Simple slope = b1 + b3·w0, where w0 is the value of {w} at mean − 1 SD / mean / mean + 1 SD. The SE is obtained by the linear-combination method (se = √(L′VL), L = [0, 1, 0, w0], V = vcov(fit)); it is not a re-regression on a subset around w0, which would produce spurious confidence intervals. Changes in R² can be interpreted together with the table above; {centered}.",
+          "title": "Table {index}. Simple slope analysis"
+        }
+      },
+      "nonparametric": {
+        "groups": {
+          "headers": {
+            "0": "Group",
+            "1": "N",
+            "2": "Median",
+            "3": "Q1",
+            "4": "Q3"
+          },
+          "note": "Note: Nonparametric tests report medians and quartiles rather than means and standard deviations.",
+          "title": "Table {index}. Group descriptive statistics (median and quartiles)"
+        },
+        "result": {
+          "headers": {
+            "0": "U",
+            "1": "p",
+            "2": "Rank-biserial correlation r"
+          },
+          "note": "Note: {significance}",
+          "title": "Table {index}. Mann-Whitney U test results"
+        }
+      },
+      "normality": {
+        "result": {
+          "headers": {
+            "0": "Variable",
+            "1": "N",
+            "2": "W",
+            "3": "p",
+            "4": "Skewness",
+            "5": "Kurtosis",
+            "6": "Conclusion"
+          },
+          "note": "Note: p ≥ .05 indicates that the normality assumption is not rejected (this does not mean the data are normal); power is low in small samples, and the test is sensitive to trivial departures in large samples.",
+          "title": "Table {index}. Normality test results (Shapiro-Wilk)"
+        }
+      },
+      "pathAnalysis": {
+        "effects": {
+          "headers": {
+            "0": "Path",
+            "1": "Direct effect",
+            "2": "Indirect effect",
+            "3": "Total effect",
+            "4": "Total − direct"
+          },
+          "note": "Note: direct is the direct path coefficient (0 if there is no direct path); indirect is the sum of products over all mediating pathways; total = direct + indirect. 'Total − direct' must equal the 'Indirect effect' column and can be used as a self-check. If the diagram contains no mediating pathway, the indirect effect is reported as 0 rather than NA.",
+          "title": "Table {index}. Effect decomposition (direct / indirect / total effects)"
+        },
+        "equations": {
+          "headers": {
+            "0": "Endogenous variable",
+            "1": "R²",
+            "2": "Adjusted R²",
+            "3": "F",
+            "4": "p"
+          },
+          "note": "Note: An OLS regression is run for each endogenous variable with incoming edges: dv ~ all nodes pointing to it. This first version uses equation-by-equation OLS rather than joint ML estimation; the two are equivalent under exact identification but not under over-identification, so reports should state that the results come from equation-by-equation OLS.",
+          "title": "Table {index}. Equation fit for each endogenous variable"
+        },
+        "paths": {
+          "headers": {
+            "0": "Path",
+            "1": "Unstandardized coefficient",
+            "2": "SE",
+            "3": "t",
+            "4": "p",
+            "5": "Standardized coefficient"
+          },
+          "note": "Note: Each path is estimated equation by equation using OLS (this first version does not use ML-SEM). Standardized coefficients are re-estimated after z-standardizing all variables; they can be used to compare the relative strength of paths.",
+          "title": "Table {index}. Path coefficients"
+        }
+      },
+      "regression": {
+        "coefficients": {
+          "headers": {
+            "0": "Variable",
+            "1": "B",
+            "2": "SE",
+            "3": "t",
+            "4": "p",
+            "5": "β",
+            "6": "VIF"
+          },
+          "note": "Note: B = unstandardized regression coefficient; β = standardized regression coefficient; VIF > 10 indicates severe collinearity.",
+          "title": "Table {index}. Regression coefficients"
+        },
+        "model": {
+          "headers": {
+            "0": "R²",
+            "1": "Adjusted R²",
+            "2": "F",
+            "3": "p",
+            "4": "Residual standard error"
+          },
+          "note": "Note: R² = coefficient of determination; adjusted R² corrects for the number of predictors.",
+          "title": "Table {index}. Regression model summary"
+        }
+      },
+      "reliability": {
+        "alpha": {
+          "headers": {
+            "0": "α",
+            "1": "Standardized α",
+            "2": "Items",
+            "3": "Valid N",
+            "4": "95% CI lower",
+            "5": "95% CI upper"
+          },
+          "note": "Note: α ≥ .70 is considered acceptable.{reversed}",
+          "title": "Table {index}. Reliability analysis results (Cronbach's α)"
+        },
+        "itemAnalysis": {
+          "headers": {
+            "0": "Item",
+            "1": "M",
+            "2": "SD",
+            "3": "Corrected item-total correlation",
+            "4": "α if item deleted"
+          },
+          "note": "Note: Review items with a corrected item-total correlation < .30 or whose removal would markedly increase α.",
+          "title": "Table {index}. Item analysis (item deleted)"
+        }
+      },
+      "sem": {
+        "fit": {
+          "headers": {
+            "0": "Index",
+            "1": "Value",
+            "2": "Reference criterion"
+          },
+          "note": "Note: The χ² test is sensitive to sample size and is almost always significant in large samples; interpret it together with CFI / TLI / RMSEA / SRMR. The fit-index formulas are identical to those in confirmatory factor analysis (CFA): CFI and TLI are derived from the null-model chi-square; when df ≤ 0 (just-identified or under-identified), CFI = TLI = 1 and RMSEA = 0. Values in this table come from ML fitting (F_ML = ln|Σ| + tr(RΣ⁻¹) − ln|R| − p), using the same framework and the same starting-value strategy as CFA (optim BFGS, 5 starts, retaining the smallest F).",
+          "title": "Table {index}. Model fit indices"
+        },
+        "latentR2": {
+          "headers": {
+            "0": "Latent variable",
+            "1": "R²"
+          },
+          "note": "Note: R² = 1 − ζ variance / latent-variable variance, the proportion of variance in the endogenous latent variable explained by upstream latent variables. Exogenous latent variables have no R² and therefore do not appear in this table.",
+          "title": "Table {index}. Explained variance R² of endogenous latent variables"
+        },
+        "measurement": {
+          "headers": {
+            "0": "Latent variable",
+            "1": "Indicator",
+            "2": "Standardized loading",
+            "3": "Unstandardized loading",
+            "4": "SE",
+            "5": "z",
+            "6": "p",
+            "7": "R²"
+          },
+          "note": "Note: Standardized loading = λ / √σ_jj; R² = standardized loading², the proportion of indicator variance explained by the latent variable. The first indicator of each latent variable is the marker indicator (unstandardized loading fixed at 1), so its SE / z / p are not interpretable. SE / z / p are computed from the approximate information matrix obtained from the numerical Hessian (V = 2/(n−1)·H⁻¹).",
+          "title": "Table {index}. Measurement model (standardized loadings)"
+        },
+        "structural": {
+          "headers": {
+            "0": "Path",
+            "1": "Coefficient",
+            "2": "SE",
+            "3": "z",
+            "4": "p"
+          },
+          "note": "Note: The structural model is η = Bη + ζ, with Φ = (I−B)⁻¹Ψ(I−B)⁻ᵀ; latent variances are fixed at 1 for identification. Coefficients are direct effects on the latent-variable scale; z is the Wald test statistic (coefficient / numerical-Hessian standard error).",
+          "title": "Table {index}. Structural model (paths among latent variables)"
+        }
+      },
+      "summaryBy": {
+        "result": {
+          "headers": {
+            "0": "Group",
+            "1": "N",
+            "2": "M",
+            "3": "SD",
+            "4": "Median",
+            "5": "Min",
+            "6": "Max"
+          },
+          "note": "Note: M = mean, SD = standard deviation.",
+          "title": "Table {index}. Descriptive statistics by group"
+        }
+      },
+      "ttestIndependent": {
+        "groups": {
+          "headers": {
+            "0": "Group",
+            "1": "N",
+            "2": "M",
+            "3": "SD"
+          },
+          "note": "Note: M = mean, SD = standard deviation.",
+          "title": "Table {index}. Group descriptive statistics"
+        },
+        "result": {
+          "headers": {
+            "0": "t",
+            "1": "df",
+            "2": "p",
+            "3": "Mean difference",
+            "4": "95% CI lower",
+            "5": "95% CI upper",
+            "6": "Cohen's d"
+          },
+          "note": "Note: {significance}",
+          "title": "Table {index}. Independent-samples t test results"
+        }
+      },
+      "ttestOne": {
+        "desc": {
+          "headers": {
+            "0": "Variable",
+            "1": "N",
+            "2": "M",
+            "3": "SD",
+            "4": "Test value μ₀"
+          },
+          "note": "Note: M = mean, SD = standard deviation, μ₀ = test value.",
+          "title": "Table {index}. Descriptive statistics"
+        },
+        "result": {
+          "headers": {
+            "0": "t",
+            "1": "df",
+            "2": "p",
+            "3": "95% CI lower",
+            "4": "95% CI upper",
+            "5": "Cohen's d"
+          },
+          "note": "Note: {significance}",
+          "title": "Table {index}. One-sample t test results"
+        }
+      },
+      "ttestPaired": {
+        "pairs": {
+          "headers": {
+            "0": "Variable 1",
+            "1": "Variable 2",
+            "2": "Paired N",
+            "3": "Mean difference",
+            "4": "SD of differences"
+          },
+          "note": "Note: Difference = Variable 1 − Variable 2.",
+          "title": "Table {index}. Paired descriptive statistics"
+        },
+        "result": {
+          "headers": {
+            "0": "t",
+            "1": "df",
+            "2": "p",
+            "3": "Mean difference",
+            "4": "95% CI lower",
+            "5": "95% CI upper",
+            "6": "Cohen's dz"
+          },
+          "note": "Note: {significance}",
+          "title": "Table {index}. Paired-samples t test results"
+        }
+      }
+    },
+    "value": {
+      "anovaSource": {
+        "between": "Between groups",
+        "total": "Total",
+        "within": "Within groups"
+      },
+      "ciExcludesZero": "No",
+      "ciIncludesZero": "Yes",
+      "consistent": "Consistent",
+      "correlation": {
+        "method": {
+          "pearson": "Pearson product-moment",
+          "spearman": "Spearman rank"
+        }
+      },
+      "efa": {
+        "kmo": {
+          "acceptable": "Acceptable",
+          "excellent": "Excellent",
+          "good": "Good",
+          "marginal": "Marginal",
+          "unacceptable": "Unacceptable"
+        }
+      },
+      "inconsistent": "Inconsistent",
+      "listSeparator": ", ",
+      "modelType": {
+        "binary": "Binary logistic",
+        "ordinal": "Ordinal logistic (proportional odds model)"
+      },
+      "no": "No",
+      "normality": {
+        "insufficient": "Insufficient sample size",
+        "notRejected": "Normality assumption not rejected",
+        "rejected": "Normality assumption rejected",
+        "tooLarge": "Sample size exceeds 5000; Shapiro-Wilk is not applicable"
+      },
+      "notComputable": "Not computable",
+      "reliability": {
+        "reversedNote": " Reverse-scored items were detected ({items}) and automatically reverse-scored."
+      },
+      "undetermined": "Undetermined",
+      "yes": "Yes"
+    }
+  },
+  "step": {
+    "methodUnknown": "Unknown method",
+    "source.wizard": "Wizard analysis",
+    "source.chat": "AI chat",
+    "success": "Succeeded",
+    "failed": "Failed",
+    "count.tables": "Tables: {count}",
+    "count.plots": "Charts: {count}",
+    "params.title": "Parameters",
+    "params.none": "(No structured parameters — generated from AI-written R code)",
+    "code.title": "R code",
+    "diagnostics.title": "Diagnostics & warnings",
+    "plots.title": "Charts",
+    "interpretation.title": "AI interpretation",
+    "rawOutput": "Raw R output",
+    "errors.title": "Errors",
+    "verify.ok": "Number check: {count} number(s) match the results (values only; wording and label pairing are not checked)",
+    "verify.mismatch": "Number check: {count} number(s) not found in the results",
+    "verify.hint": "These numbers were not found in the result facts (reasonable rounding allowed). Verify them against the tables, key values and diagnostics:",
+    "verify.context": "context",
+    "code.summary": "R code ({lines} lines)",
+    "plots.save": "Save image"
+  },
+  "report": {
+    "export": "Export Word report",
+    "dialogTitle": "Export Word report",
+    "dialogHint": "Select the steps to include. Each section contains a heading, tables, AI interpretation and charts with captions.",
+    "titleLabel": "Report title",
+    "stepsLabel": "Analysis steps ({count})",
+    "selectAll": "Select all",
+    "selectNone": "Select none",
+    "exporting": "Generating report…",
+    "exportAction": "Export Word report",
+    "defaultTitle": "Analysis Report",
+    "defaultName": "R Workbench Analysis Report.docx",
+    "filterWord": "Word document",
+    "saved": "✅ Word report saved: {path} ({tables} tables / {images} charts)",
+    "failed": "❌ Generation failed: {error}",
+    "officecliOffline": "⚠️ OfficeCLI is not installed; exported as HTML instead. Run download-officecli.bat to enable Word export.",
+    "pickAtLeastOne": "Select at least one analysis step",
+    "emptyHint": "No analysis steps to export yet — run an analysis first",
+    "sectionHeading": "{index}. {method}",
+    "figureCaption": "Figure {step}-{n}: {label}"
+  },
+  "precondition": {
+    "noData": "No data is available for analysis. Import a dataset first.",
+    "variableNotFound": "Variable '{var}' is not in the current dataset. Please select it again.",
+    "numericRequired": "Variable '{var}' must be numeric.",
+    "stringRequired": "Variable '{var}' must be categorical (text).",
+    "tooFewVariables": "Not enough variables selected: at least {min} are required.",
+    "roleNotSelected": "No variable is selected for role '{role}'. Assign a variable to every role.",
+    "groupVariableRequired": "Select a grouping variable.",
+    "duplicateRoleVariable": "Variable '{var}' is used in more than one role or position. Choose a different variable for each role.",
+    "sampleTooSmall": "Too few valid observations: found {n}, but at least {min} are required.",
+    "sampleTooSmall.suggestion": "Increase the number of valid observations, reduce the number of variables entered at once, or handle missing values first.",
+    "normalityTooLarge": "The Shapiro-Wilk test supports at most {max} observations; n = {n}.",
+    "normalityTooLarge.suggestion": "Shapiro-Wilk applies to 3–5000 observations. Randomly sample at most 5000 observations, or assess normality with skewness/kurtosis and Q-Q plots instead.",
+    "constantVariable": "Variable '{var}' has the same value in every valid observation (a constant column), so this analysis cannot be run.",
+    "constantVariable.suggestion": "Check whether the variable was entered correctly. A constant variable carries no information; remove it from the analysis or use a variable that varies.",
+    "groupLevelsTooFew": "Grouping variable '{var}' has only {levels} level(s) among valid observations; at least 2 levels are required.",
+    "groupLevelsTooFew.suggestion": "Check the grouping variable for data-entry errors or missing values; at least 2 distinct groups are required.",
+    "groupSampleTooSmall": "Group '{group}' has fewer than {min} valid observations ({n} found).",
+    "groupSampleTooSmall.suggestion": "Check missing values in this group, increase the sample size, or merge groups with too few observations.",
+    "ttestGroupLevelsTooMany": "An independent-samples t-test compares exactly 2 groups, but grouping variable '{var}' has {levels} levels.",
+    "ttestGroupLevelsTooMany.anovaSuggestion": "To compare the means of {levels} groups, use a one-way ANOVA instead. To compare only two of them, filter the data first.",
+    "mannWhitneyGroupLevelsTooMany": "The Mann-Whitney U test compares exactly 2 groups, but grouping variable '{var}' has {levels} levels. A multi-group rank test (Kruskal-Wallis) is not implemented in this app; filter the data to two groups before running it.",
+    "pairedDifferenceConstant": "The difference between '{var1}' and '{var2}' is the same for every valid pair (no variance in the differences), so a paired t-test cannot be run.",
+    "pairedDifferenceConstant.suggestion": "Check whether the two measurements are identical, whether the same variable was selected twice, or whether the data were entered correctly.",
+    "chisquareLevelsTooFew": "Variable '{var}' has only {levels} category(ies) among valid observations; the chi-square test requires at least 2 categories for each variable.",
+    "chisquareNeedsCategorical": "Variable '{var}' is numeric with {levels} distinct values (more than the {max} allowed), so it is not suitable as a categorical variable for the chi-square test. Use a categorical (text) variable, or collapse the values into groups first.",
+    "expectedFrequencyLow": "The chi-square test requires no more than 20% of cells with an expected count below 5 and no cell below 1. The '{var1}' × '{var2}' table has {lowCells}/{totalCells} cells with an expected count below 5 ({lowPct}%), with a minimum expected count of {minExpected} (n = {n}).",
+    "expectedFrequencyLow.fisherSuggestion": "This is a 2×2 table: Fisher's exact test is recommended (the app's chi-square generator also reports Fisher's exact test for 2×2 tables). Alternatively, merge categories or increase the sample size before running chi-square.",
+    "expectedFrequencyLow.mergeSuggestion": "This table is larger than 2×2, so the chi-square generator does not automatically provide Fisher's exact test. Merge categories or increase the sample size so that no more than 20% of cells have an expected count below 5 and none is below 1.",
+    "logisticOutcomeLevels": "Dependent variable '{var}' has {levels} level(s) among valid observations; logistic regression requires a binary (2 categories) or ordinal (3–10 categories) outcome.",
+    "logisticSmallClass": "Category '{level}' of dependent variable '{var}' has only {n} valid observation(s), fewer than {min}; the logistic regression estimates will be very unstable.",
+    "logisticSmallClass.suggestion": "Category '{level}' has only {n} observations; merge it with another category or increase the sample size (at least {min} observations per category) before interpreting the odds ratios.",
+    "hierarchicalBlocksRequired": "Hierarchical regression requires at least 2 blocks. Separate blocks with '|' (e.g. x1,x2 | x3,x4); {blocks} block(s) were found.",
+    "pathSpecRequired": "Enter the path list, e.g. X > M, M > Y (separate multiple paths with commas).",
+    "semFactorSpecRequired": "Enter the SEM factor structure, e.g. F1: i1, i2; F2: i3, i4 (separate factors with semicolons and the factor name from its indicators with a colon)."
   }
 }

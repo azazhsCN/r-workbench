@@ -2,13 +2,18 @@ import { useState, useCallback, useEffect, useMemo } from 'react'
 import { useTranslation } from 'react-i18next'
 import { useData } from '../contexts/DataContext'
 import { useAI } from '../contexts/AIContext'
+import { useAnalysisSteps } from '../contexts/AnalysisStepsContext'
 import { RService, type AnalysisResult } from '../services/rService'
 import { datasetToCSV } from '../services/dataService'
 import { parseROutput } from '../services/resultParser'
+import { parserTranslator } from '../services/parserTranslate'
 import { generateInterpretation } from '../services/interpretService'
-import ThreeLineTable from '../components/ThreeLineTable'
+import { createAnalysisStep, type StepParams } from '../services/analysisSteps'
+import { checkPreconditions, type PreconditionIssue } from '../services/preconditions'
 import { threeLineTableToHTML } from '../components/threeLineTableUtils'
 import PlotViewer from '../components/PlotViewer'
+import AnalysisStepCard from '../components/AnalysisStepCard'
+import ReportExportButton from '../components/ReportExportButton'
 import MethodRecommend from '../components/MethodRecommend'
 import { applySelectionToWizard, describeWarning, type SelectionWarning } from '../services/selectionApply'
 import { METHODS, type AnalysisMethod } from '../data/methodRegistry'
@@ -108,9 +113,14 @@ export default function WizardPage() {
     consumeSelection
   } = useData()
   const { isConfigured } = useAI()
+  const { steps, addStep, appendPlot } = useAnalysisSteps()
 
   const [step, setStep] = useState<WizardStep>('select')
   const [selectedMethod, setSelectedMethod] = useState<AnalysisMethod | null>(null)
+  /** v0.3.7 / T50：当前结果页对应的 AnalysisStep（步骤卡片 / 报告用） */
+  const [currentStepId, setCurrentStepId] = useState<string | null>(null)
+  /** v0.3.7 / T54：执行前统计前提校验结果（非空 = 拦截，不执行） */
+  const [preconditionIssues, setPreconditionIssues] = useState<PreconditionIssue[]>([])
   const [depVars, setDepVars] = useState<string[]>([])
   const [groupVar, setGroupVar] = useState<string>('')
   const [mu, setMu] = useState<number>(0) // S9: 单样本 t 检验的检验值
@@ -136,6 +146,15 @@ export default function WizardPage() {
   /** 应用推荐预选时的问题提示（列不存在 / 角色缺失等），由用户手动关闭 */
   const [selectionWarnings, setSelectionWarnings] = useState<SelectionWarning[]>([])
 
+  /**
+   * T54：用户一改动选择（变量 / 分组 / 角色 / 选项），上一次的「执行前检查未通过」面板即视为过期。
+   * 否则把分组从 3 水平改回 2 水平后，旧的「t 检验只能比较 2 组」仍挂在页面上直到再次点开始。
+   * 拦截发生在 handleExecute 内且此时依赖未变，因此不会把刚产生的 issue 立刻清掉。
+   */
+  useEffect(() => {
+    setPreconditionIssues([])
+  }, [depVars, groupVar, roleVars, textValues, correlationMethod, cfaFactors, mu, selectedMethod?.id])
+
   const resetWizard = useCallback(() => {
     setStep('select')
     setSelectedMethod(null)
@@ -145,6 +164,8 @@ export default function WizardPage() {
     setTextValues({})
     setResult(null)
     setInterpretation('')
+    setCurrentStepId(null)
+    setPreconditionIssues([])
   }, [])
 
   const handleSelectMethod = (method: AnalysisMethod) => {
@@ -154,6 +175,7 @@ export default function WizardPage() {
     setRoleVars({})
     setTextValues({})
     setSelectionWarnings([])
+    setPreconditionIssues([])
     setStep('configure')
   }
 
@@ -184,6 +206,8 @@ export default function WizardPage() {
       setGroupVar(patch.groupVar)
       setResult(null)
       setInterpretation('')
+      setCurrentStepId(null)
+      setPreconditionIssues([])
       setStep(patch.step)
     }
     setSelectionWarnings(patch.warnings)
@@ -280,8 +304,36 @@ export default function WizardPage() {
   const handleExecute = async () => {
     if (!selectedMethod || !dataset) return
 
+    // T54：执行前统计前提校验。有 issue 就**不执行**，留在配置页展示原因与替代建议。
+    // 与 canProceed() 的分工：canProceed 只管「选够了没有」；这里管「这样选在统计上能不能做」。
+    const issues = checkPreconditions({
+      methodId: selectedMethod.id,
+      columns: dataset.columnInfo,
+      rows: dataset.rows,
+      depVars,
+      groupVar: groupVar || undefined,
+      roleVars,
+      options: { correlationMethod, cfaFactors, mu: String(mu) },
+      textValues
+    })
+    setPreconditionIssues(issues)
+    if (issues.length > 0) return
+
     setStep('execute')
     setIsExecuting(true)
+
+    // T50：把向导页的结构化选择固化为 step.params（chat 路径没有这些）
+    const optionValues: Record<string, string> = {}
+    if (selectedMethod.id === 'correlation') optionValues.correlationMethod = correlationMethod
+    if (selectedMethod.id === 'cfa') optionValues.cfaFactors = cfaFactors
+    if (selectedMethod.id === 'ttest_one') optionValues.mu = String(mu)
+    const stepParams: StepParams = {
+      variables: depVars.length > 0 ? [...depVars] : undefined,
+      groupVar: groupVar || undefined,
+      roles: Object.keys(roleVars).length > 0 ? { ...roleVars } : undefined,
+      options: Object.keys(optionValues).length > 0 ? optionValues : undefined,
+      texts: Object.keys(textValues).length > 0 ? { ...textValues } : undefined
+    }
 
     // 生成 CSV 数据，通过 IPC 传入主进程写入临时文件（修复 #3）
     const csv = datasetToCSV(dataset.headers, dataset.rows)
@@ -326,14 +378,24 @@ export default function WizardPage() {
     code = generate ? generate() : ''
 
     if (!code) {
-      setResult({
+      const failed: AnalysisResult = {
         success: false,
         output: '',
         tables: [],
         plots: [],
         errors: [t('wizard.noGenerator', { method })],
         warnings: []
+      }
+      setResult(failed)
+      const step = createAnalysisStep({
+        source: 'wizard',
+        method,
+        params: stepParams,
+        success: false,
+        errors: failed.errors
       })
+      addStep(step)
+      setCurrentStepId(step.id)
       setIsExecuting(false)
       setStep('result')
       return
@@ -345,20 +407,37 @@ export default function WizardPage() {
     setResult(execResult)
 
     // 自动触发 AI 解读
-    if (execResult.success && execResult.output) {
-      const parsed = parseROutput(execResult.output)
-      if (parsed.tables.length > 0 && isConfigured) {
-        setInterpretLoading(true)
-        try {
-          const interp = await generateInterpretation(parsed)
-          setInterpretation(interp)
-        } catch {
-          setInterpretation('')
-        } finally {
-          setInterpretLoading(false)
-        }
+    const parsed = execResult.success && execResult.output ? parseROutput(execResult.output, parserTranslator) : null
+    let interp = ''
+    if (parsed && parsed.tables.length > 0 && isConfigured) {
+      setInterpretLoading(true)
+      try {
+        interp = await generateInterpretation(parsed)
+        setInterpretation(interp)
+      } catch {
+        setInterpretation('')
+      } finally {
+        setInterpretLoading(false)
       }
     }
+
+    // T50：记录一个 AnalysisStep（失败也记录 —— 用户可查看失败原因，下一轮/报告可追溯）
+    const step = createAnalysisStep({
+      source: 'wizard',
+      method,
+      params: stepParams,
+      rCode: code,
+      result: execResult.output,
+      success: execResult.success,
+      errors: execResult.errors,
+      warnings: execResult.warnings ?? [],
+      tables: parsed?.tables ?? [],
+      diagnostics: parsed?.diagnostics ?? [],
+      keyValues: parsed?.keyValues ?? {},
+      interpretation: interp || undefined
+    })
+    addStep(step)
+    setCurrentStepId(step.id)
 
     setIsExecuting(false)
     setStep('result')
@@ -383,11 +462,8 @@ export default function WizardPage() {
     []
   )
 
-  // 解析 R 输出一次，供三线表与诊断面板复用（避免重复解析）
-  const parsedResult = useMemo(
-    () => (result?.success && result.output ? parseROutput(result.output) : null),
-    [result]
-  )
+  /** v0.3.7：当前结果页对应的 AnalysisStep（T51 卡片；T53 报告从 steps 里选它） */
+  const currentStep = steps.find((s) => s.id === currentStepId) ?? null
 
   /**
    * 传给 `PlotViewer` 的变量列表（v0.3.2）。
@@ -747,6 +823,37 @@ export default function WizardPage() {
               </div>
             ))}
 
+            {/* T54：执行前统计前提校验（未通过 → 不执行，给出原因 + 替代建议） */}
+            {preconditionIssues.length > 0 && (
+              <div
+                role="alert"
+                style={{
+                  background: 'var(--warning-bg)',
+                  border: '1px solid var(--warning)',
+                  borderRadius: 'var(--radius-md)',
+                  padding: 12,
+                  marginBottom: 16,
+                  fontSize: 13
+                }}
+              >
+                <div style={{ fontWeight: 600, marginBottom: 6 }}>
+                  ⚠️ {t('wizard.precondition.title')}
+                </div>
+                <ul style={{ margin: 0, paddingLeft: 18, lineHeight: 1.8 }}>
+                  {preconditionIssues.map((issue, i) => (
+                    <li key={`${issue.key}-${i}`}>
+                      {t(issue.key, issue.params)}
+                      {issue.suggestionKey && (
+                        <div style={{ color: 'var(--text-secondary)', marginTop: 2 }}>
+                          💡 {t(issue.suggestionKey, issue.suggestionParams)}
+                        </div>
+                      )}
+                    </li>
+                  ))}
+                </ul>
+              </div>
+            )}
+
             <div style={{ display: 'flex', gap: 12 }}>
               <button
                 className="btn btn-primary btn-lg"
@@ -794,7 +901,7 @@ export default function WizardPage() {
               <button
                 className="btn btn-secondary btn-sm"
                 onClick={async () => {
-                  const parsed = parseROutput(result.output || '')
+                  const parsed = parseROutput(result.output || '', parserTranslator)
                   const html = threeLineTableToHTML(parsed.tables, interpretation)
                   const plainText = parsed.tables.map((t) => {
                     const h = t.headers.join('\t')
@@ -814,7 +921,7 @@ export default function WizardPage() {
               <button
                 className="btn btn-secondary btn-sm"
                 onClick={async () => {
-                  const parsed = parseROutput(result.output || '')
+                  const parsed = parseROutput(result.output || '', parserTranslator)
                   // 尝试用 OfficeCLI 生成 .docx
                   if (window.api?.officecli) {
                     const cli = await window.api.officecli.detect()
@@ -853,6 +960,8 @@ export default function WizardPage() {
               >
                 📥 {t('wizard.exportReport')}
               </button>
+              {/* v0.3.7 / T53：多分析报告（把本次会话里的步骤一起导出为一份 Word，含图表） */}
+              <ReportExportButton />
             </div>
 
             {/* 成功/失败提示 */}
@@ -870,60 +979,40 @@ export default function WizardPage() {
               {result.success ? t('wizard.analyzeDone') : t('wizard.analyzeFailed')}
             </div>
 
-            {/* 三线表展示 */}
-            {parsedResult && parsedResult.tables.length > 0 && (
-              <div style={{ marginBottom: 20 }}>
-                {parsedResult.tables.map((table, i) => (
-                  <ThreeLineTable
-                    key={i}
-                    title={table.title}
-                    headers={table.headers}
-                    rows={table.rows}
-                    note={table.note}
-                  />
-                ))}
-              </div>
+            {/* T51：工具卡片 —— 参数 / R 代码 / 三线表 / 诊断与警告 / 图表 / AI 解读 / 原始输出
+                全部收进一张可展开的卡片（AnalysisStepCard）。PlotViewer 作为 plotSlot 嵌在「图表」区：
+                用户选图型 → 生成 → appendPlot 回写 step → 卡片内即时显示（不再重复跑一遍分析/AI 解读）。 */}
+            {currentStep && (
+              <AnalysisStepCard
+                step={currentStep}
+                defaultOpen
+                plotSlot={
+                  chartVars.length > 0 ? (
+                    <PlotViewer
+                      methodId={selectedMethod.id}
+                      variables={chartVars}
+                      groupVar={groupVar || undefined}
+                      hideAnalysis
+                      onPlot={(plot) => appendPlot(currentStep.id, plot)}
+                    />
+                  ) : undefined
+                }
+              />
             )}
 
-            {/* 诊断信息（v0.2.6 新增）：假设检验、效应量、反向计分、R 警告 */}
-            {(() => {
-              const diags = parsedResult?.diagnostics ?? []
-              const rWarnings = result.warnings ?? []
-              if (diags.length === 0 && rWarnings.length === 0) return null
-              return (
-                <div className="result-diagnostics">
-                  <h4>{t('wizard.diagnostics.title')}</h4>
-                  <ul style={{ margin: 0, paddingLeft: 18, fontSize: 13, lineHeight: 1.8 }}>
-                    {diags.map((d, i) => (
-                      <li key={`d${i}`} className={`diag-${d.kind}`}>
-                        <strong>{d.label}：</strong>
-                        <span>{d.value}</span>
-                      </li>
-                    ))}
-                    {rWarnings.map((w, i) => (
-                      <li key={`w${i}`} className="diag-warning">
-                        <strong>{t('wizard.diagnostics.rWarning')}：</strong>
-                        <span>{w}</span>
-                      </li>
-                    ))}
-                  </ul>
-                </div>
-              )
-            })()}
-
-            {/* 图表可视化。
-                v0.3.2：变量来源按方法类型分叉 —— 具名角色方法传角色里选中的变量（按角色声明顺序），
-                其余方法仍传位置式的 depVars。PlotViewer 只按 `variables[]` 画图，
-                拿不到角色语义，所以对中介/调节类它只能画"两两散点"这类通用图；
-                配对的统计表由 generateAnalysisCode 那边显式返回 null（原因写在注释里）。 */}
-            {chartVars.length > 0 && (
-              <div style={{ marginTop: 16 }}>
-                <h3 style={{ fontSize: 15, fontWeight: 600, marginBottom: 8 }}>{t('wizard.chart.title')}</h3>
-                <PlotViewer
-                  methodId={selectedMethod.id}
-                  variables={chartVars}
-                  groupVar={groupVar || undefined}
-                />
+            {/* 未配置 AI 时的解读提示（卡片里因此没有解读区块） */}
+            {!interpretation && !interpretLoading && result.success && !isConfigured && (
+              <div
+                style={{
+                  background: 'var(--warning-bg)',
+                  border: '1px solid var(--warning)',
+                  borderRadius: 'var(--radius-md)',
+                  padding: 12,
+                  marginTop: 16,
+                  fontSize: 13
+                }}
+              >
+                💡 {t('wizard.interpretation.hint')}
               </div>
             )}
 
@@ -942,60 +1031,6 @@ export default function WizardPage() {
                 💡 {t('wizard.causalHint')}
               </div>
             )}
-
-            {/* AI 结果解读 */}
-            {interpretLoading && (
-              <div className="result-interpretation">
-                <h4>{t('wizard.interpretation.title')}</h4>
-                <p style={{ opacity: 0.6 }}>{t('wizard.interpretation.generating')}</p>
-              </div>
-            )}
-            {interpretation && !interpretLoading && (
-              <div className="result-interpretation">
-                <h4>{t('wizard.interpretation.title')}</h4>
-                <p>{interpretation}</p>
-              </div>
-            )}
-            {!interpretation && !interpretLoading && result.success && !isConfigured && (
-              <div
-                style={{
-                  background: 'var(--warning-bg)',
-                  border: '1px solid var(--warning)',
-                  borderRadius: 'var(--radius-md)',
-                  padding: 12,
-                  marginBottom: 16,
-                  fontSize: 13
-                }}
-              >
-                💡 {t('wizard.interpretation.hint')}
-              </div>
-            )}
-
-            {/* 原始输出（折叠） */}
-            <details style={{ marginTop: 16 }}>
-              <summary
-                style={{
-                  cursor: 'pointer',
-                  fontSize: 13,
-                  color: 'var(--text-tertiary)',
-                  marginBottom: 8
-                }}
-              >
-                {t('wizard.viewROutput')}
-              </summary>
-              <div
-                style={{
-                  background: 'var(--bg-primary)',
-                  border: '1px solid var(--border)',
-                  borderRadius: 'var(--radius-lg)',
-                  padding: 16
-                }}
-              >
-                <pre style={{ whiteSpace: 'pre-wrap', fontSize: 13 }}>
-                  <code>{result.output || result.errors.join('\n') || t('wizard.noOutput')}</code>
-                </pre>
-              </div>
-            </details>
 
             {/* 使用提示 */}
             <div

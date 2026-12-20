@@ -45,7 +45,7 @@ export default tseslint.config(
         'warn',
         {
           allowConstantExport: true,
-          allowExportNames: ['useAI', 'useData', 'useR']
+          allowExportNames: ['useAI', 'useData', 'useR', 'useAnalysisSteps']
         }
       ]
     }

@@ -1,4 +1,5 @@
 import { contextBridge, ipcRenderer } from 'electron'
+import type { DocxReportRequest, DocxReportResult } from '../shared/docxReport'
 
 /**
  * 注意：IPC 返回值经过 Electron 的结构化克隆，`Buffer` **不会**保留（到渲染进程是 `Uint8Array`）。
@@ -113,7 +114,18 @@ const api = {
       ipcRenderer.invoke('officecli:generateDocx', data) as Promise<{
         success: boolean; path?: string; error?: string
         tableCount?: number; commandCount?: number; processCount?: number; warnings?: string[]
-      }>
+      }>,
+    /**
+     * T53 多节报告导出：多分析 → 一份 Word（含图片）。
+     *
+     * 入参 / 返回类型见 `@shared/docxReport`（`DocxReportRequest` / `DocxReportResult`）。
+     * 成功：`{ success: true, path, sectionCount, tableCount, imageCount, commandCount, processCount: 3, warnings }`；
+     * 失败：`{ success: false, error }`（中文可读错误，含「第 X 节第 Y 张图/表」定位）。
+     * 图片为 PNG data URL（`data:image/png;base64,...`），单张解码后 ≤ 8MB、全报告 ≤ 30 张；
+     * 由主进程写入临时目录（image-1.png…）后以绝对路径插入 docx，调用方无需落盘。
+     */
+    generateReport: (data: DocxReportRequest) =>
+      ipcRenderer.invoke('officecli:generateReport', data) as Promise<DocxReportResult>
   },
 
   // ── 应用信息 ──

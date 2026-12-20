@@ -39,11 +39,18 @@ scripts/validate/generated/<dataset>.R + <dataset>.csv + manifest.txt
 ## 3. 运行
 
 ```bash
-# 项目根目录
-Rscript scripts/validate/run_validation.R
-# 等价写法（npm script）
+# 项目根目录（推荐；会自动查找 Rscript 并透传退出码）
 npm run validate:stat
+
+# 等价的直接调用（Rscript 在 PATH 上时）
+Rscript scripts/validate/run_validation.R
 ```
+
+> **Rscript 不在 PATH？** `npm run validate:stat` 走 `scripts/validate/run-rscript.cjs`（v0.3.7 / D21）：
+> 依次查找 `RSCRIPT` 环境变量 → PATH → `R_HOME/bin` → Windows 常见安装位置（`Program Files\R\R-*\bin`，取最新）
+> → macOS/Linux 常见路径；找不到时打印可操作提示并 exit 1。
+> 也可显式指定：`set RSCRIPT=C:\Program Files\R\R-4.6.0\bin\Rscript.exe`（PowerShell: `$env:RSCRIPT=...`）。
+> `npm run validate:oracle-failure` 同样走该启动器。
 
 脚本会自行调用 `generate_fixtures.mjs` 重新生成 fixtures（`--no-regenerate` 可跳过），
 逐条打印断言，并写出 `VALIDATION_RESULTS.md`（路径基于脚本自身位置，不依赖 cwd）。

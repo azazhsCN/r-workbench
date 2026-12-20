@@ -1,6 +1,6 @@
 {
   "name": "r-workbench",
-  "version": "0.3.6",
+  "version": "0.3.7",
   "description": "R Workbench - AI驱动的R语言数据分析工作台，替代SPSS的开源方案",
   "main": "./out/main/index.js",
   "keywords": [
@@ -47,8 +47,8 @@
     "verify:lazy": "node scripts/validate/lazy_r_check.cjs",
     "verify:negcache": "node scripts/validate/negcache_r_check.cjs",
     "verify:packaged": "node scripts/validate/packaged_app_check.cjs",
-    "validate:stat": "Rscript scripts/validate/run_validation.R",
-    "validate:oracle-failure": "Rscript scripts/validate/prove_failure_ability.R"
+    "validate:stat": "node scripts/validate/run-rscript.cjs scripts/validate/run_validation.R",
+    "validate:oracle-failure": "node scripts/validate/run-rscript.cjs scripts/validate/prove_failure_ability.R"
   },
   "dependencies": {
     "i18next": "^26.4.2",

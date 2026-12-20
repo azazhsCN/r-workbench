@@ -401,7 +401,8 @@
     "option.cfaFactors.n1": "1 个因子",
     "option.cfaFactors.n2": "2 个因子",
     "option.cfaFactors.n3": "3 个因子",
-    "option.cfaFactors.n4": "4 个因子"
+    "option.cfaFactors.n4": "4 个因子",
+    "precondition.title": "执行前检查未通过"
   },
   "chat": {
     "welcome": "你好！我是 R Workbench 的 AI 数据分析助手。🎯\n\n**我能帮你完成（共 {COUNT} 种方法）：**\n{METHOD_LIST}\n\n**如何开始：**\n1. 先在「数据管理」页面导入数据\n2. 然后用自然语言描述你的分析需求\n\n试试说：**帮我做一个描述性统计分析**",
@@ -524,6 +525,987 @@
     "error": "错误",
     "success": "成功",
     "export": "导出",
-    "download": "下载"
+    "download": "下载",
+    "tip": "提示"
+  },
+  "parser": {
+    "cfa": {
+      "fit": {
+        "row": {
+          "nullChi2": "零模型 χ²",
+          "nullDf": "零模型 df"
+        }
+      }
+    },
+    "criterion": {
+      "cfiTli": "≥ .90 可接受，≥ .95 良好",
+      "chisqDf": "< 3 可接受，< 2 良好",
+      "cviThreshold": "按专家数取对应阈值（n≤5: 1.00 / 6–8: 0.83 / n≥9: 0.78）",
+      "harmanRule": "首成分低于阈值 且 特征值 > 1 的成分多于 1 个",
+      "harmanThresholdSource": "契约固定值，由 R 端输出",
+      "nullSource": "CFI / TLI 的分母来源",
+      "pGreater05": "p > .05 表示模型与数据无显著失配",
+      "rmsea": "≤ .08 可接受，≤ .06 良好",
+      "smallerBetter": "越小越好",
+      "srmr": "≤ .08 良好"
+    },
+    "cvi": {
+      "verdict": {
+        "excellent": "优秀",
+        "fair": "尚可",
+        "good": "良好",
+        "revise": "需修改"
+      }
+    },
+    "diag": {
+      "assumption": {
+        "varianceHomogeneity": "{method} 方差齐性检验"
+      },
+      "bartlett": {
+        "label": "Bartlett 球形检验"
+      },
+      "cfaNote": {
+        "label": "CFA 提示"
+      },
+      "chiSquareApplicability": {
+        "label": "卡方适用性"
+      },
+      "cviNote": {
+        "label": "CVI 提示"
+      },
+      "dataQuality": {
+        "detail": " — {detail}",
+        "kind": {
+          "constant": "常量列",
+          "high_missing": "高缺失",
+          "out_of_range": "值域越界",
+          "outlier": "极端值"
+        },
+        "kindSuffix": "（{kind}）",
+        "label": "数据质量{kind}：{column}",
+        "value": "{count} 处{detail}"
+      },
+      "harmanNote": {
+        "label": "Harman 检验提示"
+      },
+      "kmo": {
+        "label": "KMO 取样适切性"
+      },
+      "method": {
+        "label": "检验方法"
+      },
+      "missingHandling": {
+        "label": "缺失值处理"
+      },
+      "muInCi": {
+        "label": "检验值落在 95% CI 内"
+      },
+      "nFactor": {
+        "label": "抽取因子数"
+      },
+      "residNormality": {
+        "label": "残差正态性 (Shapiro-Wilk)"
+      },
+      "reversed": {
+        "label": "已反向计分的项目"
+      }
+    },
+    "med": {
+      "effect": {
+        "direct": "直接效应 c′",
+        "indirect": "间接效应 a×b",
+        "propMediated": "中介效应占比",
+        "total": "总效应 c"
+      },
+      "path": {
+        "a": "a：X → M",
+        "b": "b：M → Y（控制 X）",
+        "cPrime": "c′：X → Y（控制 M）",
+        "cTotal": "c：X → Y（总效应）"
+      },
+      "std": {
+        "a": "a（标准化）",
+        "b": "b（标准化）",
+        "cPrime": "c′（标准化）",
+        "indirect": "间接效应（标准化）"
+      }
+    },
+    "mm": {
+      "model": {
+        "m": "{name} 方程（中介变量）",
+        "y": "{name} 方程（结果变量）"
+      },
+      "term": {
+        "intercept": "截距",
+        "m": "{name}（中介变量 b）",
+        "w": "{name}（调节变量）",
+        "x": "{name}（自变量）",
+        "xw": "{x} × {w}（交互项 a4）"
+      }
+    },
+    "mod": {
+      "centered": {
+        "centered": "已对 {x} 与 {w} 做均值中心化（mean-centering）",
+        "uncentered": "未做中心化（{x} 与 {w} 均为原始尺度）",
+        "undeclared": "R 端未声明是否中心化"
+      },
+      "jn": {
+        "aboveUpper": "显著（高于上界）",
+        "belowLower": "显著（低于下界）",
+        "fullRange": "全范围显著",
+        "oneBoundary": "单边界（另一侧全显著）",
+        "significant": "显著",
+        "within": "显著（区间内）"
+      },
+      "model": {
+        "adjR2": "按参数个数校正",
+        "deltaR2": "ΔR²（加入交互项）",
+        "deltaR2Note": "对照模型：仅主效应 Y ~ X + W",
+        "r2": "含交互项模型的解释率"
+      },
+      "term": {
+        "intercept": "截距",
+        "w": "{name}（调节变量）",
+        "x": "{name}（自变量）",
+        "xw": "{x} × {w}（交互项）"
+      }
+    },
+    "row": {
+      "cvi": {
+        "scviAve": "S-CVI/Ave（平均 I-CVI）",
+        "scviUa": "S-CVI/UA（全体一致题项比例）",
+        "thresholdMet": "全部题项 I-CVI 是否达标",
+        "totalItems": "题项总数 {count}",
+        "unanimousCount": "全体一致题项数"
+      },
+      "efa": {
+        "bartlettChi2": "Bartlett 球形检验 χ²",
+        "bartlettDf": "Bartlett 自由度 df",
+        "factor": "因子 {index}",
+        "kmo": "KMO 取样适切性度量"
+      },
+      "harman": {
+        "factorsGt1": "特征值 > 1 的成分数",
+        "firstPct": "首成分方差解释率",
+        "items": "题项数",
+        "noSevereBias": "是否未发现严重共同方法偏差",
+        "threshold": "判定阈值",
+        "validSample": "有效样本"
+      },
+      "hier": {
+        "block": "第 {index} 块"
+      },
+      "logit": {
+        "coxSnell": "Cox-Snell 伪 R²",
+        "df": "自由度",
+        "lrChi2": "似然比检验 χ²",
+        "lrP": "似然比检验 p",
+        "mcfadden": "McFadden 伪 R²",
+        "nagelkerke": "Nagelkerke 伪 R²",
+        "threshold": "阈值 {index}"
+      },
+      "mm": {
+        "seBootstrap": "SE（Bootstrap）"
+      },
+      "mod": {
+        "adjR2": "调整 R²"
+      }
+    },
+    "significance": {
+      "anovaDifference": "p < 0.05，组间差异显著。",
+      "association": "p < 0.05，关联显著。",
+      "correlation": "p < 0.05，相关显著。",
+      "difference": "p < 0.05，差异显著。",
+      "noAnovaDifference": "p ≥ 0.05，组间差异不显著。",
+      "noAssociation": "p ≥ 0.05，关联不显著。",
+      "noCorrelation": "p ≥ 0.05，相关不显著。",
+      "noDifference": "p ≥ 0.05，差异不显著。",
+      "noPairedDifference": "p ≥ 0.05，两次测量差异不显著。",
+      "pairedDifference": "p < 0.05，两次测量差异显著。"
+    },
+    "table": {
+      "anova": {
+        "groups": {
+          "headers": {
+            "0": "组别",
+            "1": "N",
+            "2": "M",
+            "3": "SD"
+          },
+          "note": "注：M = 均值，SD = 标准差。",
+          "title": "表{index}  各组描述统计"
+        },
+        "posthoc": {
+          "headers": {
+            "0": "比较组",
+            "1": "差值",
+            "2": "CI 下限",
+            "3": "CI 上限",
+            "4": "p"
+          },
+          "note": "注：Tukey HSD 已校正多重比较。",
+          "title": "表{index}  事后多重比较 (Tukey HSD)"
+        },
+        "result": {
+          "headers": {
+            "0": "变异来源",
+            "1": "Df",
+            "2": "SS",
+            "3": "MS",
+            "4": "F",
+            "5": "p"
+          },
+          "note": "注：η² 为效应量；{significance}",
+          "title": "表{index}  单因素方差分析结果"
+        }
+      },
+      "cfa": {
+        "factorCorrelation": {
+          "headers": {
+            "0": "因子对",
+            "1": "相关系数",
+            "2": "SE",
+            "3": "z",
+            "4": "p"
+          },
+          "note": "注：因子间相关过高（如 > .85）提示区分效度不足，两个因子可能在测量同一构念。区分效度判据为 √AVE > 该因子与其他因子的相关系数，见下表。",
+          "title": "表{index}  因子间相关"
+        },
+        "fit": {
+          "headers": {
+            "0": "指标",
+            "1": "数值",
+            "2": "参考标准"
+          },
+          "note": "注：χ² 检验对样本量敏感，大样本下几乎必然显著，应结合 CFI / TLI / RMSEA / SRMR 综合判断。CFI、TLI 由零模型（独立模型）卡方推导；df ≤ 0 时（恰好识别或不可识别）CFI = TLI = 1、RMSEA = 0。",
+          "title": "表{index}  模型拟合指标"
+        },
+        "loadings": {
+          "headers": {
+            "0": "题项",
+            "1": "因子",
+            "2": "标准化载荷",
+            "3": "非标准化载荷",
+            "4": "SE",
+            "5": "z",
+            "6": "p",
+            "7": "R²"
+          },
+          "note": "注：标准化载荷 = λ / √σ_jj；R² = 标准化载荷²，表示该题项被因子解释的方差比例。SE / z / p 为标准化载荷的 delta 法标准误与 Wald 检验。因子结构由同一数据集上的 EFA 导出（探索 → 验证同源），理想做法是在独立样本上复核后再报告。",
+          "title": "表{index}  标准化因子载荷"
+        },
+        "reliability": {
+          "headers": {
+            "0": "因子",
+            "1": "CR",
+            "2": "AVE",
+            "3": "√AVE"
+          },
+          "note": "注：CR = (Σλ)² / ((Σλ)² + Σθ)，AVE = Σλ² / (Σλ² + Σθ)，λ 为标准化载荷。CR ≥ .70、AVE ≥ .50 为常用标准；√AVE 大于该因子与其他因子的相关时支持区分效度。",
+          "title": "表{index}  组合信度与平均方差抽取量"
+        }
+      },
+      "chisquare": {
+        "result": {
+          "headers": {
+            "0": "χ²",
+            "1": "df",
+            "2": "p",
+            "3": "Cramér's V"
+          },
+          "note": "注：{significance}",
+          "title": "表{index}  卡方检验结果"
+        }
+      },
+      "correlation": {
+        "result": {
+          "headers": {
+            "0": "{estimate}",
+            "1": "p",
+            "2": "N",
+            "3": "95% CI 下限",
+            "4": "95% CI 上限"
+          },
+          "note": "注：{estimate} 为 {method}相关系数。{significance}",
+          "title": "表{index}  相关分析结果"
+        }
+      },
+      "cvi": {
+        "item": {
+          "headers": {
+            "0": "题项",
+            "1": "认同专家数",
+            "2": "专家总数",
+            "3": "I-CVI",
+            "4": "修正 Kappa",
+            "5": "Pc",
+            "6": "判定"
+          },
+          "note": "注：I-CVI = 评 ≥ 3 分的专家数 / 专家总数；Pc = C(n, A)/2^n（A = ceiling(阈值 × n)）；修正 Kappa k* = (I-CVI − Pc)/(1 − Pc)。I-CVI 的可接受下限随专家数变化：n ≤ 5 为 1.00，6 ≤ n ≤ 8 为 0.83，n ≥ 9 为 0.78。判定按 Cicchetti & Sparrow 口径：优秀(k* > .74)、良好(.60 ~ .74)、尚可(.40 ~ .60)、需修改(< .40)。",
+          "title": "表{index}  逐题内容效度指数与修正 Kappa"
+        },
+        "summary": {
+          "headers": {
+            "0": "指标",
+            "1": "数值",
+            "2": "建议标准"
+          },
+          "note": "注：S-CVI/Ave 为各题项 I-CVI 的均值，S-CVI/UA 为「全部专家均评为相关」的题项所占比例。「是否达标」由 R 端按专家数对应的阈值表判定后透传，界面与导出不应另作解释。",
+          "title": "表{index}  量表级内容效度汇总"
+        }
+      },
+      "descriptive": {
+        "headers": {
+          "0": "变量",
+          "1": "N",
+          "2": "M",
+          "3": "SD",
+          "4": "Min",
+          "5": "Max",
+          "6": "Median",
+          "7": "缺失"
+        },
+        "note": "注：M = 均值，SD = 标准差，N = 有效样本量，缺失 = 缺失值个数。",
+        "title": "表{index}  描述性统计结果"
+      },
+      "efa": {
+        "kmo": {
+          "headers": {
+            "0": "检验",
+            "1": "统计量",
+            "2": "判定/p"
+          },
+          "note": "注：KMO > 0.8 适合做因子分析；Bartlett 检验 p < 0.05 表示变量间存在相关，适合降维。",
+          "title": "表{index}  KMO 与 Bartlett 球形检验"
+        },
+        "loadings": {
+          "note": "注：采用主成分法抽取、最大方差法（varimax）旋转。载荷绝对值 ≥ 0.4 视为有效载荷。「共同度」为该题项被共同因子解释的方差比例。",
+          "title": "表{index}  旋转后因子载荷矩阵"
+        },
+        "variance": {
+          "headers": {
+            "0": "因子",
+            "1": "特征值",
+            "2": "方差解释率",
+            "3": "累计方差解释率"
+          },
+          "note": "注：按主成分法抽取，因子数依 Kaiser 准则（特征值 > 1）。",
+          "title": "表{index}  方差解释"
+        }
+      },
+      "frequency": {
+        "table": {
+          "headers": {
+            "0": "类别",
+            "1": "频数",
+            "2": "占有效值 %",
+            "3": "占总数 %"
+          },
+          "note": "注：有效值 N = {valid}，缺失 = {missing}。",
+          "title": "表{index}  频数统计：{variable}"
+        }
+      },
+      "harman": {
+        "eigen": {
+          "headers": {
+            "0": "成分",
+            "1": "特征值",
+            "2": "方差解释率",
+            "3": "累计方差解释率"
+          },
+          "note": "注：未旋转主成分分析，仅列出特征值 > 1 的成分（Kaiser 准则）。",
+          "title": "表{index}  特征值与方差解释（未旋转主成分）"
+        },
+        "summary": {
+          "headers": {
+            "0": "指标",
+            "1": "数值",
+            "2": "判据"
+          },
+          "note": "注：Harman 单因子检验的灵敏度较低，只能作为初步筛查，不能据此证明不存在共同方法偏差；确证性结论建议结合标记变量法或 CFA 单因子/多因子模型比较。",
+          "title": "表{index}  共同方法偏差判定"
+        }
+      },
+      "hierarchicalRegression": {
+        "coefficients": {
+          "headers": {
+            "0": "所属区块",
+            "1": "变量",
+            "2": "b",
+            "3": "SE",
+            "4": "t",
+            "5": "p"
+          },
+          "note": "注：系数取自「该变量首次进入模型」的那一步，与最终模型的系数相同（回归系数不随后续变量加入而改变其点估计的含义，但 SE 会变）。",
+          "title": "表{index}  各区块新增变量的回归系数"
+        },
+        "models": {
+          "headers": {
+            "0": "区块",
+            "1": "进入的变量",
+            "2": "R²",
+            "3": "调整 R²",
+            "4": "ΔR²",
+            "5": "ΔF",
+            "6": "Δdf",
+            "7": "p"
+          },
+          "note": "注：ΔR² 是该区块相对「上一区块模型」的增量解释力，ΔF 检验其显著性。所有区块在同一批样本上拟合，ΣΔR² 与最终模型 R² 相等（R 端有自检）。区块的进入顺序由用户指定，不同顺序会改变各块的 ΔR²，这是层次回归的定义使然，不是错误。",
+          "title": "表{index}  层次回归：逐区块模型比较"
+        }
+      },
+      "logisticRegression": {
+        "coefficients": {
+          "headers": {
+            "0": "变量",
+            "1": "b",
+            "2": "SE",
+            "3": "z",
+            "4": "p",
+            "5": "OR = exp(b)",
+            "6": "OR 95% CI"
+          },
+          "note": {
+            "binary": "注：OR > 1 表示该变量增加时事件发生优势上升；OR 的 95% CI 跨 1 等价于 p > .05。",
+            "ordinal": "注：有序 Logistic 采用比例优势模型（假定各阈值下自变量斜率相同），因此不报告截距（截距被吸收进阈值，与阈值不可同时识别）。b > 0 表示该变量越大越倾向更高的类别。OR 为累积优势比。"
+          },
+          "title": "表{index}  回归系数与优势比"
+        },
+        "fit": {
+          "headers": {
+            "0": "指标",
+            "1": "值"
+          },
+          "note": "注：Logistic 回归的伪 R²（McFadden / Cox-Snell / Nagelkerke）不能像线性回归的 R² 那样解释为「解释了多少比例的方差」，只用于模型间相对比较。",
+          "title": "表{index}  模型拟合与整体检验"
+        },
+        "levels": {
+          "headers": {
+            "0": "序号",
+            "1": "类别",
+            "2": "频数"
+          },
+          "note": "注：最小类别观测数少于 5 时，Logistic 回归的估计极不稳定（标准误很大），结果不宜作为结论依据。",
+          "title": "表{index}  因变量各水平分布"
+        },
+        "proportionalOdds": {
+          "headers": {
+            "0": "变量",
+            "thresholdSlope": "阈值 {index} 的斜率"
+          },
+          "note": "注：比例优势模型假定「各阈值下自变量的斜率相同」。本表把每个阈值拆成二元 logit 分别估计，若同一变量在不同阈值下的斜率差异较大，说明该假设可能不成立，此时模型的结论不可靠，建议改用多项 Logistic 或把因变量合并为二分类。这是描述性检查，不是正式的统计检验。",
+          "title": "表{index}  比例优势假设检查"
+        },
+        "thresholds": {
+          "headers": {
+            "0": "阈值",
+            "1": "估计值",
+            "2": "SE"
+          },
+          "note": "注：阈值为累计 logit 尺度上的切点，用于把连续潜变量切成有序类别；通常不直接解释其数值大小。",
+          "title": "表{index}  类别阈值估计"
+        }
+      },
+      "mediation": {
+        "effects": {
+          "headers": {
+            "0": "效应",
+            "1": "效应值",
+            "2": "SE",
+            "3": "CI 下限",
+            "4": "CI 上限",
+            "5": "CI 方法",
+            "6": "CI 是否含 0"
+          },
+          "note": "注：间接效应 = a×b，直接效应 = c′，总效应 = c = c′ + a·b。CI 为 Bootstrap 分位数区间（主推断依据），Sobel 检验仅为正态近似对照。Bootstrap 配置：{bootstrap}。「CI 是否含 0」为区间端点是否覆盖 0 的直读结果：含 0 表示该效应在该置信水平下不可区分于 0；中介效应占比在总效应接近 0 时不可解释（契约要求输出 NA 而非 Inf）。",
+          "title": "表{index}  效应分解与 Bootstrap 置信区间"
+        },
+        "paths": {
+          "headers": {
+            "0": "路径",
+            "1": "系数",
+            "2": "SE",
+            "3": "t",
+            "4": "p"
+          },
+          "note": "注：a 为 X → M 的回归系数；b 为控制 X 后 M → Y 的系数；c′ 为控制 M 后 X → Y 的系数；c 为 X → Y 的简单回归系数。四者必须满足 c = c′ + a·b（容差 1e-10），该恒等式不成立即说明模型设定或输出有误。",
+          "title": "表{index}  中介模型路径系数"
+        },
+        "standardized": {
+          "headers": {
+            "0": "路径",
+            "1": "标准化系数"
+          },
+          "note": "注：X / M / Y 分别做 z 分数标准化后重跑两个回归得到，用于跨变量比较相对效应大小；标准化间接效应 = a_std × b_std。",
+          "title": "表{index}  标准化路径系数"
+        }
+      },
+      "moderatedMediation": {
+        "coefficients": {
+          "headers": {
+            "0": "方程",
+            "1": "项",
+            "2": "系数",
+            "3": "SE",
+            "4": "t",
+            "5": "p"
+          },
+          "note": "注：中介方程 {m} = a1 + a2·{x} + a3·{w} + a4·({x}·{w})；结果方程 {y} = c′ + b·{m} + c·{x}。a4 是 {w} 对 {x} → {m} 这条路径的调节系数，b 是 {m} → {y} 的系数。",
+          "title": "表{index}  两个回归方程的系数"
+        },
+        "conditional": {
+          "headers": {
+            "0": "W 水平",
+            "1": "W 取值",
+            "2": "条件 a",
+            "3": "条件间接效应",
+            "4": "CI 下限",
+            "5": "CI 上限",
+            "6": "CI 是否含 0"
+          },
+          "note": "注：条件间接效应 = (a2 + a4·W)·b；W 取 mean−1SD / mean / mean+1SD 三个水平。「CI 是否含 0」为区间端点是否覆盖 0 的直读结果。index 显著 ≠ 每个水平都显著：可能存在「index 显著、其中某个水平不显著」的情形，必须逐水平报告区间，不能只报 index。",
+          "title": "表{index}  各 {w} 水平下的条件间接效应"
+        },
+        "index": {
+          "bootstrapSuffix": "Bootstrap 配置：{bootstrap}。",
+          "headers": {
+            "0": "指标",
+            "1": "数值",
+            "2": "CI 下限",
+            "3": "CI 上限",
+            "4": "CI 是否含 0"
+          },
+          "note": "注：index of moderated mediation = a4 × b，衡量调节变量每变动一个单位、间接效应随之变化多少。其置信区间必须来自 Bootstrap 分位数（不能只用 Sobel 正态近似）。index 是否显著回答的是「调节是否作用于中介链路」，**不等于**每个 W 水平下的条件间接效应都显著——两者必须分开报告。",
+          "title": "表{index}  有调节的中介效应指数 (index of moderated mediation)"
+        }
+      },
+      "moderation": {
+        "coefficients": {
+          "headers": {
+            "0": "项",
+            "1": "系数",
+            "2": "SE",
+            "3": "t",
+            "4": "p"
+          },
+          "note": "注：模型为 {y} = b0 + b1·{x} + b2·{w} + b3·({x}·{w})。交互项（x × w）的系数即 b3，其显著性表示调节效应是否存在。{centered}。",
+          "title": "表{index}  调节效应回归系数"
+        },
+        "johnsonNeyman": {
+          "headers": {
+            "0": "区间",
+            "1": "下限",
+            "2": "上限"
+          },
+          "note": "注：Johnson-Neyman 法给出 {w} 取值范围内简单斜率显著的区间；区间外表示该取值处调节效应不显著。计算失败时 R 端会跳过本表，不作为错误。",
+          "title": "表{index}  Johnson-Neyman 显著性区间"
+        },
+        "model": {
+          "headers": {
+            "0": "指标",
+            "1": "数值",
+            "2": "说明",
+            "3": "p"
+          },
+          "note": "注：ΔR² / ΔF 的对照模型是只含主效应的 Y ~ X + W，当前模型为 Y ~ X * W，因此 ΔR² 就是交互项带来的那部分解释力。ΔF 的 p 与交互项系数的 p 是同一模型的两种呈现，二者必须同向。{centered}。",
+          "title": "表{index}  模型解释力与交互项增量检验"
+        },
+        "simpleSlopes": {
+          "headers": {
+            "0": "W 水平",
+            "1": "W 取值",
+            "2": "简单斜率",
+            "3": "SE",
+            "4": "t",
+            "5": "p"
+          },
+          "note": "注：简单斜率 = b1 + b3·w0，w0 为 {w} 在 mean−1SD / mean / mean+1SD 处的取值。SE 由线性组合法求得（se = √(L′VL)，L = [0, 1, 0, w0]，V = vcov(fit)），不是\"在 w0 附近取子集重新回归\"——后者会给出虚假的置信区间。R² 变化可结合上表解读；{centered}。",
+          "title": "表{index}  简单斜率分析"
+        }
+      },
+      "nonparametric": {
+        "groups": {
+          "headers": {
+            "0": "组别",
+            "1": "N",
+            "2": "中位数",
+            "3": "Q1",
+            "4": "Q3"
+          },
+          "note": "注：非参数检验报告中位数与四分位数，而非均值与标准差。",
+          "title": "表{index}  各组描述统计（中位数与四分位）"
+        },
+        "result": {
+          "headers": {
+            "0": "U",
+            "1": "p",
+            "2": "秩二列相关 r"
+          },
+          "note": "注：{significance}",
+          "title": "表{index}  Mann-Whitney U 检验结果"
+        }
+      },
+      "normality": {
+        "result": {
+          "headers": {
+            "0": "变量",
+            "1": "N",
+            "2": "W",
+            "3": "p",
+            "4": "偏度",
+            "5": "峰度",
+            "6": "结论"
+          },
+          "note": "注：p ≥ 0.05 表示未拒绝正态性假设（不等于「数据正态」）；小样本时检验功效较低，大样本时对微小偏离敏感。",
+          "title": "表{index}  正态性检验结果 (Shapiro-Wilk)"
+        }
+      },
+      "pathAnalysis": {
+        "effects": {
+          "headers": {
+            "0": "路径",
+            "1": "直接效应",
+            "2": "间接效应",
+            "3": "总效应",
+            "4": "总效应 − 直接效应"
+          },
+          "note": "注：direct 为直接路径系数（无直接路径时为 0）；indirect 为所有中介通路乘积之和；total = direct + indirect。「总效应 − 直接效应」必须等于「间接效应」列，可据此自查；若图中不存在任何中介通路，间接效应输出 0 而非 NA。",
+          "title": "表{index}  效应分解（直接 / 间接 / 总效应）"
+        },
+        "equations": {
+          "headers": {
+            "0": "内生变量",
+            "1": "R²",
+            "2": "调整 R²",
+            "3": "F",
+            "4": "p"
+          },
+          "note": "注：每个有入边的内生变量各跑一个 OLS：dv ~ 所有指向它的节点。首版采用 OLS 逐方程估计，不是联合 ML 估计——两者在**恰好识别**时等价，在过度识别时不等价，报告时须说明本结果来自逐方程 OLS。",
+          "title": "表{index}  各内生变量方程拟合"
+        },
+        "paths": {
+          "headers": {
+            "0": "路径",
+            "1": "非标准化系数",
+            "2": "SE",
+            "3": "t",
+            "4": "p",
+            "5": "标准化系数"
+          },
+          "note": "注：每条路径由 OLS 逐方程估计得到（首版不做 ML-SEM）；标准化系数为对全部变量 z 标准化后重估的系数，可用于比较不同路径的相对强度。",
+          "title": "表{index}  路径系数"
+        }
+      },
+      "regression": {
+        "coefficients": {
+          "headers": {
+            "0": "变量",
+            "1": "B",
+            "2": "SE",
+            "3": "t",
+            "4": "p",
+            "5": "β",
+            "6": "VIF"
+          },
+          "note": "注：B = 非标准化回归系数，β = 标准化回归系数，VIF > 10 提示存在严重共线性。",
+          "title": "表{index}  回归系数"
+        },
+        "model": {
+          "headers": {
+            "0": "R²",
+            "1": "调整 R²",
+            "2": "F",
+            "3": "p",
+            "4": "残差标准误"
+          },
+          "note": "注：R² = 决定系数，调整 R² 校正了自变量个数。",
+          "title": "表{index}  回归模型摘要"
+        }
+      },
+      "reliability": {
+        "alpha": {
+          "headers": {
+            "0": "α",
+            "1": "标准化 α",
+            "2": "项目数",
+            "3": "有效样本",
+            "4": "95% CI 下限",
+            "5": "95% CI 上限"
+          },
+          "note": "注：α ≥ 0.7 为可接受水平。{reversed}",
+          "title": "表{index}  信度分析结果 (Cronbach's α)"
+        },
+        "itemAnalysis": {
+          "headers": {
+            "0": "项目",
+            "1": "M",
+            "2": "SD",
+            "3": "校正后项总相关",
+            "4": "删除后 α"
+          },
+          "note": "注：项总相关 < 0.3 或删除后 α 明显上升的项目建议复核。",
+          "title": "表{index}  项目分析（逐项删除）"
+        }
+      },
+      "sem": {
+        "fit": {
+          "headers": {
+            "0": "指标",
+            "1": "数值",
+            "2": "参考标准"
+          },
+          "note": "注：χ² 检验对样本量敏感，大样本下几乎必然显著，应结合 CFI / TLI / RMSEA / SRMR 综合判断。拟合指标公式与验证性因子分析（CFA）完全一致：CFI、TLI 由零模型卡方推导，df ≤ 0 时（恰好识别或不可识别）CFI = TLI = 1、RMSEA = 0。本表数值来自 ML 拟合（F_ML = ln|Σ| + tr(RΣ⁻¹) − ln|R| − p），与 CFA 同一套框架、同一套起点策略（optim BFGS，5 个起点取 F 最小者）。",
+          "title": "表{index}  模型拟合指标"
+        },
+        "latentR2": {
+          "headers": {
+            "0": "潜变量",
+            "1": "R²"
+          },
+          "note": "注：R² = 1 − ζ 方差 / 潜变量方差，表示该内生潜变量被上游潜变量解释的比例；外生潜变量没有 R²，故不出现在本表。",
+          "title": "表{index}  内生潜变量解释率 R²"
+        },
+        "measurement": {
+          "headers": {
+            "0": "潜变量",
+            "1": "指标",
+            "2": "标准化载荷",
+            "3": "非标准化载荷",
+            "4": "SE",
+            "5": "z",
+            "6": "p",
+            "7": "R²"
+          },
+          "note": "注：标准化载荷 = λ / √σ_jj；R² = 标准化载荷²，表示该指标被潜变量解释的方差比例。每潜变量的第一个指标为 marker 指标（非标准化载荷固定为 1），因此其 SE / z / p 不可解释。SE / z / p 由数值 Hessian 得到的近似信息矩阵计算（V = 2/(n−1)·H⁻¹）。",
+          "title": "表{index}  测量模型（标准化载荷）"
+        },
+        "structural": {
+          "headers": {
+            "0": "路径",
+            "1": "系数",
+            "2": "SE",
+            "3": "z",
+            "4": "p"
+          },
+          "note": "注：结构模型为 η = Bη + ζ，Φ = (I−B)⁻¹Ψ(I−B)⁻ᵀ，潜变量方差固定为 1 识别。系数为潜变量尺度上的直接效应；z 为 Wald 检验统计量（系数 / 数值 Hessian 标准误）。",
+          "title": "表{index}  结构模型（潜变量间的路径）"
+        }
+      },
+      "summaryBy": {
+        "result": {
+          "headers": {
+            "0": "组别",
+            "1": "N",
+            "2": "M",
+            "3": "SD",
+            "4": "Median",
+            "5": "Min",
+            "6": "Max"
+          },
+          "note": "注：M = 均值，SD = 标准差。",
+          "title": "表{index}  分组描述统计"
+        }
+      },
+      "ttestIndependent": {
+        "groups": {
+          "headers": {
+            "0": "组别",
+            "1": "N",
+            "2": "M",
+            "3": "SD"
+          },
+          "note": "注：M = 均值，SD = 标准差。",
+          "title": "表{index}  各组描述统计"
+        },
+        "result": {
+          "headers": {
+            "0": "t",
+            "1": "df",
+            "2": "p",
+            "3": "均值差",
+            "4": "95% CI 下限",
+            "5": "95% CI 上限",
+            "6": "Cohen's d"
+          },
+          "note": "注：{significance}",
+          "title": "表{index}  独立样本 t 检验结果"
+        }
+      },
+      "ttestOne": {
+        "desc": {
+          "headers": {
+            "0": "变量",
+            "1": "N",
+            "2": "M",
+            "3": "SD",
+            "4": "检验值 μ₀"
+          },
+          "note": "注：M = 均值，SD = 标准差，μ₀ = 检验值。",
+          "title": "表{index}  描述统计"
+        },
+        "result": {
+          "headers": {
+            "0": "t",
+            "1": "df",
+            "2": "p",
+            "3": "95% CI 下限",
+            "4": "95% CI 上限",
+            "5": "Cohen's d"
+          },
+          "note": "注：{significance}",
+          "title": "表{index}  单样本 t 检验结果"
+        }
+      },
+      "ttestPaired": {
+        "pairs": {
+          "headers": {
+            "0": "变量1",
+            "1": "变量2",
+            "2": "配对 N",
+            "3": "差值均值",
+            "4": "差值 SD"
+          },
+          "note": "注：差值为「变量1 − 变量2」。",
+          "title": "表{index}  配对描述统计"
+        },
+        "result": {
+          "headers": {
+            "0": "t",
+            "1": "df",
+            "2": "p",
+            "3": "均值差",
+            "4": "95% CI 下限",
+            "5": "95% CI 上限",
+            "6": "Cohen's dz"
+          },
+          "note": "注：{significance}",
+          "title": "表{index}  配对样本 t 检验结果"
+        }
+      }
+    },
+    "value": {
+      "anovaSource": {
+        "between": "组间",
+        "total": "总计",
+        "within": "组内"
+      },
+      "ciExcludesZero": "不含 0",
+      "ciIncludesZero": "含 0",
+      "consistent": "一致",
+      "correlation": {
+        "method": {
+          "pearson": "Pearson 积差",
+          "spearman": "Spearman 等级"
+        }
+      },
+      "efa": {
+        "kmo": {
+          "acceptable": "尚可",
+          "excellent": "极佳",
+          "good": "适合",
+          "marginal": "勉强",
+          "unacceptable": "不适合"
+        }
+      },
+      "inconsistent": "不一致",
+      "listSeparator": "，",
+      "modelType": {
+        "binary": "二元 Logistic",
+        "ordinal": "有序 Logistic（比例优势模型）"
+      },
+      "no": "否",
+      "normality": {
+        "insufficient": "样本量不足",
+        "notRejected": "未拒绝正态性假设",
+        "rejected": "拒绝正态性假设",
+        "tooLarge": "样本量超过 5000，Shapiro-Wilk 不适用"
+      },
+      "notComputable": "无法计算",
+      "reliability": {
+        "reversedNote": "检测到需反向计分的项目（{items}），已自动反向计分。"
+      },
+      "undetermined": "无法判断",
+      "yes": "是"
+    }
+  },
+  "step": {
+    "methodUnknown": "未知方法",
+    "source.wizard": "向导式分析",
+    "source.chat": "AI 对话",
+    "success": "执行成功",
+    "failed": "执行失败",
+    "count.tables": "表 {count}",
+    "count.plots": "图 {count}",
+    "params.title": "参数",
+    "params.none": "（无结构化参数：由 AI 生成的 R 代码）",
+    "code.title": "R 代码",
+    "diagnostics.title": "诊断与警告",
+    "plots.title": "图表",
+    "interpretation.title": "AI 解读",
+    "rawOutput": "原始 R 输出",
+    "errors.title": "错误",
+    "verify.ok": "数字核对：{count} 个数字与结果一致（只核对数值是否出现，不判断语境/标签对应）",
+    "verify.mismatch": "数字核对：{count} 个数字未在结果中找到",
+    "verify.hint": "以下数字不在本次结果的事实集合中（允许合理舍入），请对照三线表、关键数值与诊断信息人工核对：",
+    "verify.context": "上下文",
+    "code.summary": "R 代码（{lines} 行）",
+    "plots.save": "保存图片"
+  },
+  "report": {
+    "export": "导出 Word 报告",
+    "dialogTitle": "导出 Word 报告",
+    "dialogHint": "勾选要纳入报告的分析步骤。每节包含：节标题、三线表、AI 解读与图（含图注）。",
+    "titleLabel": "报告标题",
+    "stepsLabel": "分析步骤（{count}）",
+    "selectAll": "全选",
+    "selectNone": "全不选",
+    "exporting": "正在生成报告…",
+    "exportAction": "导出 Word 报告",
+    "defaultTitle": "分析报告",
+    "defaultName": "R Workbench 分析报告.docx",
+    "filterWord": "Word 文档",
+    "saved": "✅ Word 报告已生成：{path}（{tables} 张表 / {images} 张图）",
+    "failed": "❌ 生成失败：{error}",
+    "officecliOffline": "⚠️ OfficeCLI 未安装，已导出 HTML 格式。运行 download-officecli.bat 安装后可导出 Word 格式。",
+    "pickAtLeastOne": "请至少选择一个分析步骤",
+    "emptyHint": "暂无可导出的分析步骤；完成一次分析后再试",
+    "sectionHeading": "{index}. {method}",
+    "figureCaption": "图 {step}-{n}：{label}"
+  },
+  "precondition": {
+    "noData": "当前没有可分析的数据，请先导入数据。",
+    "variableNotFound": "变量「{var}」不在当前数据集中，请重新选择。",
+    "numericRequired": "变量「{var}」必须是数值型变量。",
+    "stringRequired": "变量「{var}」必须是分类（文本）变量。",
+    "tooFewVariables": "所选变量不足：至少需要选择 {min} 个变量。",
+    "roleNotSelected": "角色「{role}」尚未选择变量，请为每个角色指定一个变量。",
+    "groupVariableRequired": "请选择分组变量。",
+    "duplicateRoleVariable": "变量「{var}」被重复用于多个角色或位置；请为每个角色选择不同的变量。",
+    "sampleTooSmall": "有效样本量不足：当前 {n}，至少需要 {min}。",
+    "sampleTooSmall.suggestion": "请增加有效样本量、减少同时纳入的变量，或先处理缺失值后再试。",
+    "normalityTooLarge": "Shapiro-Wilk 检验要求有效样本量不超过 {max}，当前 n = {n}。",
+    "normalityTooLarge.suggestion": "Shapiro-Wilk 仅适用于 3–5000 个样本；可随机抽取 5000 个以内的样本，或改用偏度/峰度与 Q-Q 图判断正态性。",
+    "constantVariable": "变量「{var}」在所有有效观测中取值相同（常量列），无法进行该分析。",
+    "constantVariable.suggestion": "请检查该变量是否录入错误；常量变量不携带差异信息，请将其移出分析或更换变量。",
+    "groupLevelsTooFew": "分组变量「{var}」在有效观测中只有 {levels} 个水平；该分析至少需要 2 个水平。",
+    "groupLevelsTooFew.suggestion": "请检查分组变量是否录入正确、是否存在缺失值；至少需要 2 个不同的组别。",
+    "groupSampleTooSmall": "分组「{group}」只有 {n} 个有效观测，至少需要 {min} 个。",
+    "groupSampleTooSmall.suggestion": "请检查该组的缺失值，或增加样本量、合并样本量过少的组别后重试。",
+    "ttestGroupLevelsTooMany": "独立样本 t 检验只能比较 2 个组；分组变量「{var}」有 {levels} 个水平。",
+    "ttestGroupLevelsTooMany.anovaSuggestion": "若需比较 {levels} 组均值，请改用单因素方差分析（ANOVA）；若只想比较其中两组，请先筛选数据。",
+    "mannWhitneyGroupLevelsTooMany": "非参数检验（Mann-Whitney U）只能比较 2 个组；分组变量「{var}」有 {levels} 个水平。本应用暂未实现多组秩和检验（Kruskal-Wallis），请先筛选为两组再比较。",
+    "pairedDifferenceConstant": "「{var1}」与「{var2}」在所有有效配对上的差值相同（差值无变异），无法进行配对 t 检验。",
+    "pairedDifferenceConstant.suggestion": "请检查两次测量是否完全相同、是否为同一变量，或数据是否录入错误。",
+    "chisquareLevelsTooFew": "变量「{var}」在有效观测中只有 {levels} 个类别；卡方检验要求每个变量至少有 2 个类别。",
+    "chisquareNeedsCategorical": "变量「{var}」是数值型且包含 {levels} 个不同取值（超过 {max} 个），不适合作为卡方检验的分类变量；请改用分类（文本）变量，或先对取值分组。",
+    "expectedFrequencyLow": "卡方检验要求期望频数 <5 的单元格不超过 20%，且没有期望频数 <1 的单元格；「{var1}」×「{var2}」当前有 {lowCells}/{totalCells} 个单元格期望频数 <5（{lowPct}%），最小期望频数 {minExpected}（n = {n}）。",
+    "expectedFrequencyLow.fisherSuggestion": "这是 2×2 列联表：建议改用 Fisher 精确检验（本应用的卡方生成器在 2×2 时会同时输出 Fisher 精确检验结果）；或合并类别、增加样本量后再做卡方检验。",
+    "expectedFrequencyLow.mergeSuggestion": "当前列联表大于 2×2，卡方生成器不会自动给出 Fisher 精确检验；请合并类别或增加样本量，使期望频数 <5 的单元格不超过 20% 且没有 <1 的单元格后重试。",
+    "logisticOutcomeLevels": "因变量「{var}」在有效观测中有 {levels} 个水平；Logistic 回归要求因变量为二分类（2 类）或有序分类（3–10 类）。",
+    "logisticSmallClass": "因变量「{var}」的类别「{level}」只有 {n} 个有效观测（少于 {min} 个），Logistic 回归的系数估计会很不稳定。",
+    "logisticSmallClass.suggestion": "类别「{level}」当前只有 {n} 个观测；建议合并该类别或增加样本量（每个类别至少 {min} 个观测），再解释 OR 结果。",
+    "hierarchicalBlocksRequired": "层次回归至少需要 2 个区块；请用 | 分隔（例如 x1,x2 | x3,x4），当前识别到 {blocks} 个区块。",
+    "pathSpecRequired": "请填写路径列表，例如 X > M, M > Y（多条路径用逗号分隔）。",
+    "semFactorSpecRequired": "请填写 SEM 因子结构，例如 F1: i1, i2; F2: i3, i4（多个因子用分号分隔，因子名与指标用冒号分隔）。"
   }
 }
