@@ -88,6 +88,13 @@ jobs:
       - name: Show R version
         run: Rscript --version
 
+      # 绘图（直方图 / 散点图等）由 ggplot2 生成；setup-r 只装 base R + 推荐包，不含 ggplot2。
+      # 优先用 setup-r 提供的 Posit Package Manager 二进制源（快），失败回退 CRAN 源码安装。
+      # 2026-12-31 首跑教训：缺 ggplot2 → verify-workbench 在直方图断言失败（其余 106/108 通过）。
+      - name: Install ggplot2 (required by plot generation)
+        run: |
+          Rscript -e 'options(HTTPUserAgent = sprintf("R/%s R (%s)", getRversion(), paste(getRversion(), R.version["platform"], R.version["arch"], R.version["os"]))); repos <- c(Sys.getenv("RSPM", ""), "https://cloud.r-project.org"); for (r in repos[nzchar(repos)]) { try(install.packages("ggplot2", repos = r, Ncpus = 2), silent = TRUE); if (requireNamespace("ggplot2", quietly = TRUE)) break }; if (!requireNamespace("ggplot2", quietly = TRUE)) quit(status = 1); cat("ggplot2", as.character(packageVersion("ggplot2")), "\n")'
+
       # Electron 在无头 Ubuntu 上需要虚拟显示与一组 GTK/NSS/音频库；先装 xvfb（必须），
       # 再尽力装 Electron 运行库（ubuntu-24.04 用 t64 包名，旧版用原名；两者都试一次）。
       - name: Install xvfb and Electron runtime libraries

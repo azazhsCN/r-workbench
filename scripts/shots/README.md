@@ -11,7 +11,8 @@
 
 1. Windows 10/11 或 Linux（macOS 未验证）；Node.js 24+；
 2. `npm ci`（含 Electron 33 二进制）与 **R 4.x**（应用会自动探测 PATH / Program Files 下的 `Rscript`；
-   也可用环境变量 `R_HOME` / `RWB_RSCRIPT` 指定）；
+   也可用环境变量 `R_HOME` / `RWB_RSCRIPT` 指定）；**绘图用例（直方图等）另需 R 包 `ggplot2`**
+   （`install.packages("ggplot2")`；CI 的 `ui-smoke` job 会自动安装）；
 3. 先构建：`npm run build`（`verify-*.mjs` 运行的是 `out/`，不是 `src/` —— 改源码后必须重建）；
 4. 不需要联网、不需要真实 API Key、不需要 `officecli`（报告对话框只做 UI 断言，不点原生保存框）。
 
@@ -90,7 +91,8 @@ xvfb-run -a -s "-screen 0 1400x1000x24" node scripts/shots/verify-workbench.mjs 
 
 `ui-smoke`（Ubuntu + `xvfb-run` + `r-lib/actions/setup-r@v2` + Electron 33）：
 
-1. `npm ci` → `npm run build`；
+1. `npm ci` → `npm run build`；`setup-r` 后先安装 `ggplot2`（优先 Posit 二进制源，回退 CRAN；
+   缺它时直方图/散点图无法生成——v0.3.8 首跑即因此失败，其余断言 106/108 通过）；
 2. `xvfb-run -a -s "-screen 0 1400x1000x24" node scripts/shots/verify-workbench.mjs --out "$RUNNER_TEMP/ui-smoke-shots/workbench" --scale 2`；
 3. 同法运行 `verify-ai-mock.mjs`；
 4. `if: always()` 上传 `ui-smoke-shots` artifact（截图 + Electron 日志，保留 7 天）。
