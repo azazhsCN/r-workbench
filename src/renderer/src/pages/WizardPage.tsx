@@ -1,4 +1,4 @@
-import { useState, useCallback, useEffect, useMemo } from 'react'
+import { useState, useCallback, useEffect, useMemo, useRef } from 'react'
 import { useTranslation } from 'react-i18next'
 import { useData } from '../contexts/DataContext'
 import { useAI } from '../contexts/AIContext'
@@ -8,8 +8,11 @@ import { datasetToCSV } from '../services/dataService'
 import { parseROutput } from '../services/resultParser'
 import { parserTranslator } from '../services/parserTranslate'
 import { generateInterpretation } from '../services/interpretService'
-import { createAnalysisStep, type StepParams } from '../services/analysisSteps'
-import { checkPreconditions, type PreconditionIssue } from '../services/preconditions'
+import { createAnalysisStep, type StepParams, type StepPrecheck } from '../services/analysisSteps'
+import { checkPreconditions, canOverrideIssues, type PreconditionIssue } from '../services/preconditions'
+import { createPlanId } from '../services/chatPlan'
+import { isStepStale } from '../services/datasetFingerprint'
+import { loadSession, patchSession } from '../services/sessionStore'
 import { threeLineTableToHTML } from '../components/threeLineTableUtils'
 import PlotViewer from '../components/PlotViewer'
 import AnalysisStepCard from '../components/AnalysisStepCard'
@@ -105,6 +108,7 @@ export default function WizardPage() {
   const {
     dataset,
     hasData,
+    datasetFingerprint,
     getNumericColumns,
     getStringColumns,
     getAllColumns,
@@ -113,7 +117,7 @@ export default function WizardPage() {
     consumeSelection
   } = useData()
   const { isConfigured } = useAI()
-  const { steps, addStep, appendPlot } = useAnalysisSteps()
+  const { steps, addStep, appendPlot, hydrated: stepsHydrated } = useAnalysisSteps()
 
   const [step, setStep] = useState<WizardStep>('select')
   const [selectedMethod, setSelectedMethod] = useState<AnalysisMethod | null>(null)
@@ -139,7 +143,9 @@ export default function WizardPage() {
   const [roleVars, setRoleVars] = useState<Record<string, string>>({})
   /** `textInputs` 的文本参数（路径分析的路径列表、SEM 的因子结构与结构路径） */
   const [textValues, setTextValues] = useState<Record<string, string>>({})
-  const [, setIsExecuting] = useState(false) // S8: 无 getter，步骤切换已覆盖加载状态
+  const [, setIsExecuting] = useState(false)
+  /** v0.3.8 / T105：当前向导 R 运行的 runId（用于「停止 R」） */
+  const [runningRunId, setRunningRunId] = useState<string | null>(null)
   const [result, setResult] = useState<AnalysisResult | null>(null)
   const [interpretation, setInterpretation] = useState<string>('')
   const [interpretLoading, setInterpretLoading] = useState(false)
@@ -167,6 +173,61 @@ export default function WizardPage() {
     setCurrentStepId(null)
     setPreconditionIssues([])
   }, [])
+
+  // ── v0.3.8 / T106：恢复上次向导结果（仅当会话记录了 wizardStepId 且对应 step 已恢复）──
+  const wizardRestoreRef = useRef(false)
+  const [wizardHydrated, setWizardHydrated] = useState(false)
+  useEffect(() => {
+    if (!stepsHydrated || wizardRestoreRef.current) return
+    wizardRestoreRef.current = true
+    let cancelled = false
+    void loadSession().then((snap) => {
+      if (cancelled) return
+      const id = typeof snap?.wizardStepId === 'string' ? snap.wizardStepId : ''
+      if (id) {
+        const found = steps.find((s) => s.id === id)
+        const method = found ? METHODS.find((m) => m.id === found.method) : undefined
+        if (found && method) {
+          setSelectedMethod(method)
+          setCurrentStepId(found.id)
+          setResult({
+            success: found.success,
+            output: found.result,
+            tables: [],
+            plots: [],
+            errors: found.errors,
+            warnings: found.warnings,
+            cancelled: found.cancelled
+          })
+          setInterpretation(found.interpretation || '')
+          setPreconditionIssues([])
+          setStep('result')
+        }
+      }
+      setWizardHydrated(true)
+    })
+    return () => {
+      cancelled = true
+    }
+  }, [stepsHydrated, steps])
+
+  // 持久化「当前结果页对应的步骤」——刷新/重启后可恢复到同一结果页
+  useEffect(() => {
+    if (!wizardHydrated) return
+    void patchSession({ wizardStepId: currentStepId }).catch(() => {
+      /* 自动保存失败不打断向导 */
+    })
+  }, [wizardHydrated, currentStepId])
+
+  // 清空会话（ChatPage 的「清空会话」）时重置向导页状态
+  useEffect(() => {
+    const onCleared = () => {
+      wizardRestoreRef.current = true
+      resetWizard()
+    }
+    window.addEventListener('rwb:session-cleared', onCleared)
+    return () => window.removeEventListener('rwb:session-cleared', onCleared)
+  }, [resetWizard])
 
   const handleSelectMethod = (method: AnalysisMethod) => {
     setSelectedMethod(method)
@@ -301,11 +362,13 @@ export default function WizardPage() {
     return true
   }
 
-  const handleExecute = async () => {
+  const handleExecute = async (allowOverride = false) => {
     if (!selectedMethod || !dataset) return
 
-    // T54：执行前统计前提校验。有 issue 就**不执行**，留在配置页展示原因与替代建议。
-    // 与 canProceed() 的分工：canProceed 只管「选够了没有」；这里管「这样选在统计上能不能做」。
+    // T54 + T111：执行前统计前提校验。
+    //   - 默认：有 issue 就**不执行**（留在配置页展示原因与替代建议）；
+    //   - T111：若**全部** issue 都是可覆盖的软提示（expectedFrequencyLow / logisticSmallClass），
+    //     用户显式点「了解风险，仍要运行」时 `allowOverride=true` 才继续；含任何硬阻断则永远不放行。
     const issues = checkPreconditions({
       methodId: selectedMethod.id,
       columns: dataset.columnInfo,
@@ -317,7 +380,19 @@ export default function WizardPage() {
       textValues
     })
     setPreconditionIssues(issues)
-    if (issues.length > 0) return
+    if (issues.length > 0 && !(allowOverride && canOverrideIssues(issues))) return
+
+    // T111 / T101：记录覆盖了哪些软提示 + 前提校验快照（passed 仍为 false，不伪装成通过）
+    const overrideKeys = issues.length > 0 ? issues.map((issue) => issue.key) : undefined
+    const precheck: StepPrecheck =
+      issues.length === 0
+        ? { methodKnown: true, checked: true, passed: true }
+        : { methodKnown: true, checked: true, passed: false, issueKeys: overrideKeys }
+
+    // T101：方案编号 + 数据指纹（用于续写 / 报告校验）
+    const planId = createPlanId(selectedMethod.id)
+    const datasetFp = datasetFingerprint ?? undefined
+    const datasetName = dataset.dataset?.name
 
     setStep('execute')
     setIsExecuting(true)
@@ -391,6 +466,11 @@ export default function WizardPage() {
         source: 'wizard',
         method,
         params: stepParams,
+        planId,
+        datasetFingerprint: datasetFp,
+        datasetName,
+        precheck,
+        preconditionOverrides: overrideKeys,
         success: false,
         errors: failed.errors
       })
@@ -401,15 +481,34 @@ export default function WizardPage() {
       return
     }
 
-    // 通过 IPC 传递 CSV，不在代码中内嵌（修复 #3）
-    const execResult = await RService.execute(code, csv)
+    // T105：传入 runId 以支持「停止 R」；向导生成器代码不经过 AI 高危扫描（不传 guard）
+    const runId = `run-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 10)}`
+    setRunningRunId(runId)
+    let execResult: AnalysisResult
+    try {
+      // 通过 IPC 传递 CSV，不在代码中内嵌（修复 #3）
+      execResult = await RService.execute(code, csv, { runId })
+    } catch (err) {
+      const message = (err as { message?: string } | null)?.message || String(err)
+      execResult = {
+        success: false,
+        output: '',
+        tables: [],
+        plots: [],
+        errors: [t('chat.executeError', { error: message })],
+        warnings: []
+      }
+    } finally {
+      setRunningRunId((cur) => (cur === runId ? null : cur))
+    }
 
     setResult(execResult)
+    const wasCancelled = execResult.cancelled === true
 
-    // 自动触发 AI 解读
+    // 自动触发 AI 解读（取消 / 失败不解读）
     const parsed = execResult.success && execResult.output ? parseROutput(execResult.output, parserTranslator) : null
     let interp = ''
-    if (parsed && parsed.tables.length > 0 && isConfigured) {
+    if (!wasCancelled && parsed && parsed.tables.length > 0 && isConfigured) {
       setInterpretLoading(true)
       try {
         interp = await generateInterpretation(parsed)
@@ -421,11 +520,17 @@ export default function WizardPage() {
       }
     }
 
-    // T50：记录一个 AnalysisStep（失败也记录 —— 用户可查看失败原因，下一轮/报告可追溯）
+    // T50：记录一个 AnalysisStep（失败 / 取消也记录 —— 用户可查看原因，下一轮/报告可追溯）
     const step = createAnalysisStep({
       source: 'wizard',
       method,
       params: stepParams,
+      planId,
+      datasetFingerprint: datasetFp,
+      datasetName,
+      precheck,
+      preconditionOverrides: overrideKeys,
+      cancelled: wasCancelled || undefined,
       rCode: code,
       result: execResult.output,
       success: execResult.success,
@@ -441,6 +546,16 @@ export default function WizardPage() {
 
     setIsExecuting(false)
     setStep('result')
+  }
+
+  /** T105：停止正在运行的向导 R 任务 */
+  const handleStopR = async () => {
+    if (!runningRunId) return
+    try {
+      await window.api?.r?.cancel(runningRunId)
+    } catch {
+      /* 竞态：任务可能刚好结束；最终状态由 handleExecute 的结果更新 */
+    }
   }
 
   // 获取可选变量列表
@@ -464,6 +579,22 @@ export default function WizardPage() {
 
   /** v0.3.7：当前结果页对应的 AnalysisStep（T51 卡片；T53 报告从 steps 里选它） */
   const currentStep = steps.find((s) => s.id === currentStepId) ?? null
+  /** v0.3.8 / T101：当前结果是否基于旧数据（不匹配当前数据集指纹） */
+  const currentStepStale = currentStep ? isStepStale(currentStep, datasetFingerprint) : false
+  /** v0.3.8 / T111：全部问题均可覆盖时才给「了解风险，仍要运行」出口 */
+  const softOnly = canOverrideIssues(preconditionIssues)
+  const overrideRiskKeys: string[] = []
+  for (const issue of preconditionIssues) {
+    if (issue.key === 'precondition.expectedFrequencyLow') {
+      overrideRiskKeys.push('wizard.precondition.overrideRisk.expectedFrequencyLow')
+      if (issue.suggestionKey === 'precondition.expectedFrequencyLow.fisherSuggestion') {
+        overrideRiskKeys.push('wizard.precondition.overrideRisk.expectedFrequencyLow.fisher')
+      }
+    } else if (issue.key === 'precondition.logisticSmallClass') {
+      overrideRiskKeys.push('wizard.precondition.overrideRisk.logisticSmallClass')
+    }
+  }
+  const uniqueOverrideRiskKeys = [...new Set(overrideRiskKeys)]
 
   /**
    * 传给 `PlotViewer` 的变量列表（v0.3.2）。
@@ -823,7 +954,10 @@ export default function WizardPage() {
               </div>
             ))}
 
-            {/* T54：执行前统计前提校验（未通过 → 不执行，给出原因 + 替代建议） */}
+            {/* T54 / T111：执行前统计前提校验
+                - 默认拦截：显示原因 + 替代建议，不执行；
+                - 全部为可覆盖软提示时：显示风险说明 +「了解风险，仍要运行」；
+                - 含硬阻断时：沿用「未通过」，不提供任何绕过入口。 */}
             {preconditionIssues.length > 0 && (
               <div
                 role="alert"
@@ -837,7 +971,7 @@ export default function WizardPage() {
                 }}
               >
                 <div style={{ fontWeight: 600, marginBottom: 6 }}>
-                  ⚠️ {t('wizard.precondition.title')}
+                  ⚠️ {softOnly ? t('wizard.precondition.titleSoft') : t('wizard.precondition.title')}
                 </div>
                 <ul style={{ margin: 0, paddingLeft: 18, lineHeight: 1.8 }}>
                   {preconditionIssues.map((issue, i) => (
@@ -851,13 +985,42 @@ export default function WizardPage() {
                     </li>
                   ))}
                 </ul>
+                {softOnly && (
+                  <div role="note" style={{ marginTop: 8, fontSize: 12 }}>
+                    <div style={{ fontWeight: 600 }}>⚠️ {t('wizard.precondition.overrideRisk.title')}</div>
+                    <ul style={{ margin: '4px 0', paddingLeft: 18, lineHeight: 1.7 }}>
+                      {uniqueOverrideRiskKeys.map((key) => (
+                        <li key={key}>{t(key)}</li>
+                      ))}
+                    </ul>
+                    <div style={{ color: 'var(--text-secondary)', marginBottom: 8 }}>
+                      {t('wizard.precondition.overrideHint')}
+                    </div>
+                    <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap' }}>
+                      <button
+                        type="button"
+                        className="btn btn-secondary btn-sm"
+                        onClick={() => void handleExecute(true)}
+                      >
+                        ⚠️ {t('wizard.precondition.overrideButton')}
+                      </button>
+                      <button
+                        type="button"
+                        className="btn btn-ghost btn-sm"
+                        onClick={() => setPreconditionIssues([])}
+                      >
+                        {t('wizard.precondition.overrideBack')}
+                      </button>
+                    </div>
+                  </div>
+                )}
               </div>
             )}
 
             <div style={{ display: 'flex', gap: 12 }}>
               <button
                 className="btn btn-primary btn-lg"
-                onClick={handleExecute}
+                onClick={() => handleExecute()}
                 disabled={!canProceed()}
               >
                 🚀 {t('wizard.start')}
@@ -875,6 +1038,16 @@ export default function WizardPage() {
             <div style={{ fontSize: 48, marginBottom: 16, animation: 'spin 1s linear infinite' }}>⏳</div>
             <div className="empty-state-text">{t('wizard.executing', { name: selectedMethod ? methodName(selectedMethod) : '' })}</div>
             <div className="empty-state-hint">{t('wizard.executingHint')}</div>
+            {runningRunId && (
+              <button
+                type="button"
+                className="btn btn-secondary"
+                style={{ marginTop: 14 }}
+                onClick={() => void handleStopR()}
+              >
+                ⏹️ {t('chat.stopR')}
+              </button>
+            )}
           </div>
         )}
 
@@ -964,11 +1137,15 @@ export default function WizardPage() {
               <ReportExportButton />
             </div>
 
-            {/* 成功/失败提示 */}
+            {/* 成功 / 失败 / 已取消 提示（T105：取消不是失败，用 warning 色而非 error） */}
             <div
               style={{
-                background: result.success ? 'var(--success-bg)' : 'var(--error-bg)',
-                border: `1px solid ${result.success ? 'var(--success)' : 'var(--error)'}`,
+                background: result.success
+                  ? 'var(--success-bg)'
+                  : result.cancelled
+                    ? 'var(--warning-bg)'
+                    : 'var(--error-bg)',
+                border: `1px solid ${result.success ? 'var(--success)' : result.cancelled ? 'var(--warning)' : 'var(--error)'}`,
                 borderRadius: 'var(--radius-md)',
                 padding: 12,
                 marginBottom: 16,
@@ -976,7 +1153,11 @@ export default function WizardPage() {
                 fontWeight: 500
               }}
             >
-              {result.success ? t('wizard.analyzeDone') : t('wizard.analyzeFailed')}
+              {result.cancelled
+                ? `⏹️ ${t('r.cancelled')}`
+                : result.success
+                  ? t('wizard.analyzeDone')
+                  : t('wizard.analyzeFailed')}
             </div>
 
             {/* T51：工具卡片 —— 参数 / R 代码 / 三线表 / 诊断与警告 / 图表 / AI 解读 / 原始输出
@@ -986,6 +1167,8 @@ export default function WizardPage() {
               <AnalysisStepCard
                 step={currentStep}
                 defaultOpen
+                stale={currentStepStale}
+                currentFingerprint={datasetFingerprint}
                 plotSlot={
                   chartVars.length > 0 ? (
                     <PlotViewer

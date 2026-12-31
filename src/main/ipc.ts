@@ -3,7 +3,7 @@ import { readFile, writeFile, rm, stat, mkdtemp, copyFile } from 'fs/promises'
 import { existsSync } from 'fs'
 import { join, resolve, normalize, sep, extname } from 'path'
 import { tmpdir } from 'os'
-import { execFile } from 'child_process'
+import { execFile, spawn, type ChildProcess } from 'child_process'
 import { promisify } from 'util'
 import { SavBufferReader } from 'sav-reader'
 import type { DocxReportResult } from '../shared/docxReport'
@@ -29,6 +29,10 @@ import {
   type DocxExportPlan,
   type OfficecliBatchCommand
 } from './savImport'
+import type { RCodeRiskHit, RExecuteResult } from '../shared/types'
+import type { SessionClearResult, SessionPatchResult, SessionSnapshot } from '../shared/session'
+import { scanRCodeRisk } from './rCodeGuard'
+import { createSessionStore } from './sessionStore'
 
 const execFileAsync = promisify(execFile)
 
@@ -44,6 +48,10 @@ const MAX_FILE_READ_BYTES = MAX_SAV_FILE_BYTES
 const R_TIMEOUT_MS = 60_000
 /** R 子进程 stdout 缓冲上限 */
 const R_MAX_BUFFER = 10 * 1024 * 1024
+/** T105：被用户取消时返回的兜底文案（UI 按 `cancelled` 字段显示 i18n 文案） */
+const R_CANCELLED_MESSAGE = '已取消'
+/** T105：runId 最大长度（防 IPC 传入超长字符串当 Map 键） */
+const MAX_RUN_ID_CHARS = 128
 /** 一次 Word 导出的总截止时间（含 create/batch/close） */
 const DOCX_EXPORT_DEADLINE_MS = 180_000
 
@@ -219,6 +227,162 @@ export function setMenuLanguageHandler(handler: (lng: string) => void): void {
   menuLanguageHandler = handler
 }
 
+// ── T105：R 运行取消注册表 + 进程树终止 ──────────────────────
+//
+// 背景（实测，Windows + R 4.6.0）：
+//   `Rscript.exe` 只是启动器，会再链式拉起 `bin\x64\Rscript.exe` 与真正的 R worker（共 3 个进程）。
+//   Node 的 `AbortSignal` / `child.kill()` / `execFile({ timeout })` 都只杀**直接子进程**（启动器），
+//   R worker 会继续跑到自然结束（实测 `Sys.sleep(30)` 在 abort 回调触发后仍睡满 30 秒）——
+//   不仅「取消」名不副实，临时目录也会因 R 仍持有 cwd 而删不掉。
+//   因此：取消 / 超时统一走 killProcessTree()（Windows 用 `taskkill /pid <pid> /T /F` 杀整棵树）。
+//   这是「取消」的正确性要求，也是 T105 计划里「记录子进程 / 进程组，取消即终止」的落地。
+
+interface ActiveRRun {
+  controller: AbortController
+  kind: 'execute' | 'plot'
+}
+
+/** 正在运行的 R 任务：runId → AbortController（r:execute / r:plot 共用；r:cancel 按 runId 查） */
+const activeRRuns = new Map<string, ActiveRRun>()
+
+interface ParsedRunOptions {
+  runId?: string
+  guard: boolean
+  allowRisky: boolean
+}
+
+/** 校验 `r:execute` / `r:plot` 的可选第 3 参（来自渲染层，按不可信输入处理） */
+function parseRunOptions(raw: unknown): ParsedRunOptions {
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return { guard: false, allowRisky: false }
+  const options = raw as { runId?: unknown; guard?: unknown; allowRisky?: unknown }
+  const runId =
+    typeof options.runId === 'string' &&
+    options.runId.length > 0 &&
+    options.runId.length <= MAX_RUN_ID_CHARS
+      ? options.runId
+      : undefined
+  return { runId, guard: options.guard === true, allowRisky: options.allowRisky === true }
+}
+
+/**
+ * 登记一次 R 运行。同 runId 冲突时**覆盖**：先中止旧任务再登记新任务。
+ * 旧 handler 的 finally 用 `releaseRRun` 比较 controller 身份，不会误删新条目。
+ */
+function beginRRun(runId: string, kind: ActiveRRun['kind']): AbortController {
+  const previous = activeRRuns.get(runId)
+  if (previous) {
+    try {
+      previous.controller.abort()
+    } catch {
+      /* 旧 controller 已失效也无妨 */
+    }
+  }
+  const controller = new AbortController()
+  activeRRuns.set(runId, { controller, kind })
+  return controller
+}
+
+/** 只在 map 里仍是本次 controller 时才删除（避免同 runId 覆盖时旧 finally 删掉新任务） */
+function releaseRRun(runId: string | undefined, controller: AbortController | null): void {
+  if (!runId || !controller) return
+  const current = activeRRuns.get(runId)
+  if (current && current.controller === controller) activeRRuns.delete(runId)
+}
+
+/** `r:cancel` 的实现：找到就 abort 并返回 ok:true；找不到 / 非法 runId 返回 ok:false */
+function cancelActiveRRun(runId: unknown): { ok: boolean } {
+  if (typeof runId !== 'string' || runId.length === 0 || runId.length > MAX_RUN_ID_CHARS) {
+    return { ok: false }
+  }
+  const run = activeRRuns.get(runId)
+  if (!run) return { ok: false }
+  run.controller.abort()
+  return { ok: true }
+}
+
+function createAbortError(): Error {
+  const error = new Error(R_CANCELLED_MESSAGE) as Error & { code?: string }
+  error.name = 'AbortError'
+  error.code = 'ABORT_ERR'
+  return error
+}
+
+function isAbortError(error: unknown): boolean {
+  if (!error || typeof error !== 'object') return false
+  const e = error as { name?: unknown; code?: unknown }
+  return e.name === 'AbortError' || e.code === 'ABORT_ERR' || e.code === 20
+}
+
+/** 与 normalizeRExecFailure 兼容的超时错误（killed / SIGTERM / ETIMEDOUT 任一判据都命中） */
+function createRTimeoutError(timeoutMs: number, stdout: string, stderr: string): Error {
+  const error = new Error(
+    `R 运行超时（超过 ${Math.round(timeoutMs / 1000)} 秒），进程已终止。`
+  ) as Error & { stdout?: string; stderr?: string; killed?: boolean; signal?: string; code?: string }
+  error.stdout = stdout
+  error.stderr = stderr
+  error.killed = true
+  error.signal = 'SIGTERM'
+  error.code = 'ETIMEDOUT'
+  return error
+}
+
+/**
+ * 终止整棵 R 进程树（见上方背景）。
+ * - Windows：`taskkill /pid <直接子进程 pid> /T /F`（/T = 连同子进程树）；taskkill 启动失败时退回 child.kill()；
+ * - POSIX：Rscript 通常就是 R 进程本身，先 SIGTERM，3 秒后仍未退出再 SIGKILL。
+ */
+function killProcessTree(child: ChildProcess): void {
+  const pid = child.pid
+  if (!pid) {
+    try {
+      child.kill()
+    } catch {
+      /* 进程可能已退出 */
+    }
+    return
+  }
+  if (process.platform === 'win32') {
+    const systemRoot = process.env['SystemRoot'] || process.env['windir'] || ''
+    const taskkill = systemRoot ? join(systemRoot, 'System32', 'taskkill.exe') : 'taskkill'
+    try {
+      const killer = spawn(taskkill, ['/pid', String(pid), '/T', '/F'], {
+        windowsHide: true,
+        stdio: 'ignore'
+      })
+      killer.on('error', () => {
+        // taskkill 不可用（精简系统 / PATH 异常）→ 至少杀掉直接子进程
+        try {
+          child.kill()
+        } catch {
+          /* ignore */
+        }
+      })
+    } catch {
+      try {
+        child.kill()
+      } catch {
+        /* ignore */
+      }
+    }
+  } else {
+    try {
+      child.kill('SIGTERM')
+    } catch {
+      /* ignore */
+    }
+    const escalate = setTimeout(() => {
+      if (child.exitCode === null && child.signalCode === null) {
+        try {
+          child.kill('SIGKILL')
+        } catch {
+          /* ignore */
+        }
+      }
+    }, 3000)
+    escalate.unref?.()
+  }
+}
+
 /**
  * 注册所有 IPC 处理器
  */
@@ -305,6 +469,42 @@ export function registerIpcHandlers(): void {
       userData: app.getPath('userData'),
       temp: app.getPath('temp'),
       documents: app.getPath('documents')
+    }
+  })
+
+  // ── 会话持久化（T106） ──────────────────────
+  //
+  // 文件：<userData>/session-v1.json（store 内部做原子写 / 串行队列 / 大小上限 / 敏感字段剔除；
+  // 损坏文件会备份成 session-v1.corrupt-*.json，不静默删除）。
+  // 返回形状（与 preload / renderer services/sessionStore.ts 对齐）：
+  // - session:load  → SessionSnapshot | null（无会话 / 损坏 / 读取失败都返回 null，不抛）
+  // - session:patch(patch) → { ok: boolean; error?: string }（失败不写盘、旧文件保持有效）
+  // - session:clear → { ok: boolean; error?: string }
+  const sessionStore = createSessionStore(app.getPath('userData'))
+
+  ipcMain.handle('session:load', async (): Promise<SessionSnapshot | null> => {
+    try {
+      return await sessionStore.load()
+    } catch {
+      return null
+    }
+  })
+
+  ipcMain.handle('session:patch', async (_event, patch: unknown): Promise<SessionPatchResult> => {
+    try {
+      return await sessionStore.patch(patch)
+    } catch (error: unknown) {
+      const message = error instanceof Error ? error.message : String(error)
+      return { ok: false, error: `会话保存失败：${message}` }
+    }
+  })
+
+  ipcMain.handle('session:clear', async (): Promise<SessionClearResult> => {
+    try {
+      return await sessionStore.clear()
+    } catch (error: unknown) {
+      const message = error instanceof Error ? error.message : String(error)
+      return { ok: false, error: `清空会话失败：${message}` }
     }
   })
 
@@ -441,19 +641,108 @@ export function registerIpcHandlers(): void {
     timeout?: number
     maxBuffer?: number
     cwd?: string
+    /** T105：取消信号（r:cancel → AbortController.abort()）。abort 时终止整棵 R 进程树 */
+    signal?: AbortSignal
   }
 
-  async function execFileSafe(
+  /**
+   * 带「进程树终止」的 execFile 包装（T105）。
+   *
+   * 为什么不用 Node 内置的 `execFile({ signal, timeout })`：
+   *   - 两者都只杀直接子进程；Windows 上 Rscript 是启动器（见文件上方背景），R worker 会残留；
+   *   - 因此这里自己管理 timeout 与 abort：超时 / 取消 → killProcessTree() → 等直接子进程退出后，
+   *     以 `normalizeRExecFailure` 兼容的错误形状 reject（保留已产出的 stdout / stderr）；
+   *   - `maxBuffer` 仍交给 Node：超限时其内部会杀直接子进程并以
+   *     `ERR_CHILD_PROCESS_STDIO_MAXBUFFER` 报错（与旧版行为一致；见 notes 的残留边界）。
+   *
+   * abort 时以 `AbortError` reject（name/code 可被 isAbortError 识别）；超时时以带
+   * `killed / signal=SIGTERM / code=ETIMEDOUT` 的错误 reject，`normalizeRExecFailure` 会判为 timedOut。
+   */
+  function execFileSafe(
     file: string,
     args: string[],
     options: ExecOptions
   ): Promise<{ stdout: string; stderr: string }> {
-    const { stdout, stderr } = await execFileAsync(file, args, options)
-    return { stdout: String(stdout), stderr: String(stderr) }
+    const { timeout, maxBuffer, cwd, signal } = options
+    return new Promise((resolve, reject) => {
+      let child: ChildProcess | undefined
+      let timer: NodeJS.Timeout | null = null
+      let abortHandler: (() => void) | null = null
+      let settled = false
+      let timedOut = false
+
+      const cleanup = (): void => {
+        if (timer) {
+          clearTimeout(timer)
+          timer = null
+        }
+        if (abortHandler && signal) signal.removeEventListener('abort', abortHandler)
+      }
+      const settle = (fn: () => void): void => {
+        if (settled) return
+        settled = true
+        cleanup()
+        fn()
+      }
+
+      try {
+        child = execFile(
+          file,
+          args,
+          { cwd, maxBuffer, encoding: 'utf8', windowsHide: true },
+          (error, stdout, stderr) => {
+            const out = typeof stdout === 'string' ? stdout : String(stdout ?? '')
+            const errText = typeof stderr === 'string' ? stderr : String(stderr ?? '')
+            if (error) {
+              // 取消优先：无论底层是 AbortError 还是 taskkill 导致的普通 exit error
+              if (signal?.aborted) {
+                settle(() => reject(createAbortError()))
+                return
+              }
+              if (timedOut) {
+                settle(() => reject(createRTimeoutError(timeout ?? R_TIMEOUT_MS, out, errText)))
+                return
+              }
+              // 保留部分输出：normalizeRExecFailure 会从 err.stdout 里解析已算出的结果
+              const execError = error as Error & { stdout?: string; stderr?: string }
+              if (execError.stdout === undefined) execError.stdout = out
+              if (execError.stderr === undefined) execError.stderr = errText
+              settle(() => reject(execError))
+              return
+            }
+            settle(() => resolve({ stdout: out, stderr: errText }))
+          }
+        )
+      } catch (error) {
+        settle(() => reject(error))
+        return
+      }
+
+      if (signal) {
+        if (signal.aborted) {
+          // 竞态：spawn 与注册监听之间用户已点取消
+          killProcessTree(child)
+          settle(() => reject(createAbortError()))
+          return
+        }
+        abortHandler = () => {
+          if (child) killProcessTree(child)
+        }
+        signal.addEventListener('abort', abortHandler, { once: true })
+      }
+      if (typeof timeout === 'number' && timeout > 0) {
+        timer = setTimeout(() => {
+          timedOut = true
+          if (child) killProcessTree(child)
+        }, timeout)
+      }
+    })
   }
 
   /**
    * 执行 R 脚本。解析路径失败时抛清晰错误；遇到 ENOENT（R 被移除）时清缓存重探并重试一次。
+   * T105：`options.signal` 可取消（abort 时抛 AbortError，由 handler 转成 `cancelled: true`）；
+   * 超时与取消都会终止整棵 R 进程树（见 execFileSafe / killProcessTree）。
    */
   async function runRscript(
     args: string[],
@@ -464,15 +753,21 @@ export function registerIpcHandlers(): void {
       maxBuffer: R_MAX_BUFFER,
       ...options
     }
+    if (opts.signal?.aborted) throw createAbortError()
     const rPath = await getRPath()
     if (!rPath) throw new Error(R_NOT_FOUND_MESSAGE)
+    if (opts.signal?.aborted) throw createAbortError()
     try {
       return await execFileSafe(rPath, args, opts)
     } catch (error: unknown) {
+      if (opts.signal?.aborted || isAbortError(error)) {
+        throw isAbortError(error) ? error : createAbortError()
+      }
       const code = (error as { code?: unknown }).code
       if (code === 'ENOENT') {
         const reDetected = await getRPath(true)
         if (!reDetected) throw new Error(R_NOT_FOUND_MESSAGE)
+        if (opts.signal?.aborted) throw createAbortError()
         return await execFileSafe(reDetected, args, opts)
       }
       throw error
@@ -529,11 +824,48 @@ export function registerIpcHandlers(): void {
 
   ipcMain.handle(
     'r:execute',
-    async (_event, code: unknown, dataCsv?: unknown) => {
+    async (_event, code: unknown, dataCsv?: unknown, rawOptions?: unknown): Promise<RExecuteResult> => {
       let workDir = ''
+      let runId: string | undefined
+      let controller: AbortController | null = null
+      let allowedRiskHits: RCodeRiskHit[] | undefined
       try {
         const safeCode = validateString(code, 'code', MAX_CODE_CHARS)
+        const runOptions = parseRunOptions(rawOptions)
+
+        // ── T105 高危调用护栏（仅 guard===true 时启用；旧的两参调用完全不受影响）──
+        // 命中且用户未确认（allowRisky !== true）→ **不执行**、不创建临时目录，直接返回 blocked + riskHits。
+        // 向导生成器 / PlotViewer 不传 guard，因此 24 方法与绘图路径不受影响。
+        if (runOptions.guard) {
+          const hits = scanRCodeRisk(safeCode)
+          if (hits.length > 0) {
+            if (!runOptions.allowRisky) {
+              return {
+                success: false,
+                output: '',
+                errors: [],
+                stderr: '',
+                warnings: [],
+                timedOut: false,
+                truncated: false,
+                blocked: true,
+                riskHits: hits
+              }
+            }
+            // 用户已确认「仍要运行」：不阻断，但把命中附在返回结果上留痕
+            allowedRiskHits = hits
+            console.warn(
+              `[r:execute] 用户已确认风险，继续执行（${hits.length} 条命中）: ${hits.map((h) => h.rule).join(', ')}`
+            )
+          }
+        }
+
         const safeCsv = validateDataCsv(dataCsv)
+
+        // ── T105 取消注册（可选 runId；缺省则不可取消，保持旧调用兼容）──
+        // 同 runId 冲突：beginRRun 先中止旧任务再登记新任务；旧 handler 的 finally 不会误删新条目。
+        runId = runOptions.runId
+        if (runId) controller = beginRRun(runId, 'execute')
 
         workDir = await mkdtemp(join(tmpdir(), 'rworkbench-'))
 
@@ -645,7 +977,12 @@ cat("\\n__RWB_DONE__\\n")
         const scriptPath = join(workDir, 'script.R')
         await writeFile(scriptPath, scriptContent, 'utf-8')
 
-        const { stdout, stderr } = await runRscript([scriptPath], { cwd: workDir })
+        // T105：--vanilla（不读 .Rprofile / .Renviron、不恢复工作空间；已验证用户库与 ggplot2 仍可用）
+        // + 可取消的 AbortSignal（execFileSafe 在 abort 时终止整棵 R 进程树）
+        const { stdout, stderr } = await runRscript(['--vanilla', scriptPath], {
+          cwd: workDir,
+          signal: controller?.signal
+        })
 
         const parsed = parseRScriptStdout(stdout)
 
@@ -658,9 +995,25 @@ cat("\\n__RWB_DONE__\\n")
           // 导致前端警告面板永远为空（统计前提不满足时用户毫无察觉）。
           warnings: parseRWarnings(stderr),
           timedOut: false,
-          truncated: false
+          truncated: false,
+          ...(allowedRiskHits ? { riskHits: allowedRiskHits } : {})
         }
       } catch (error: unknown) {
+        // T105：取消优先于普通失败归一化。
+        // 被 taskkill 终止时 execFile 的 error 可能只是普通 exit error（code 1），
+        // 因此必须同时看 controller.signal.aborted，而不是只看 AbortError。
+        if (controller && (controller.signal.aborted || isAbortError(error))) {
+          return {
+            success: false,
+            output: '',
+            errors: [R_CANCELLED_MESSAGE],
+            stderr: '',
+            warnings: [],
+            timedOut: false,
+            truncated: false,
+            cancelled: true
+          }
+        }
         const failure = normalizeRExecFailure(error, R_TIMEOUT_MS, R_MAX_BUFFER, 'R 脚本执行')
         return {
           success: false,
@@ -669,10 +1022,12 @@ cat("\\n__RWB_DONE__\\n")
           stderr: failure.stderr,
           warnings: parseRWarnings(failure.stderr),
           timedOut: failure.timedOut,
-          truncated: failure.truncated
+          truncated: failure.truncated,
+          ...(allowedRiskHits ? { riskHits: allowedRiskHits } : {})
         }
       } finally {
-        // 清理临时目录
+        // 先从取消注册表摘除，再清理临时目录
+        releaseRRun(runId, controller)
         if (workDir) {
           await rm(workDir, { recursive: true, force: true }).catch(() => {})
         }
@@ -682,10 +1037,17 @@ cat("\\n__RWB_DONE__\\n")
 
   // ── R 绘图（r:plot） ──────────────────────
 
-  ipcMain.handle('r:plot', async (_event, code: unknown, dataCsv?: unknown) => {
+  ipcMain.handle('r:plot', async (_event, code: unknown, dataCsv?: unknown, rawOptions?: unknown) => {
     let workDir = ''
+    let runId: string | undefined
+    let controller: AbortController | null = null
     try {
       const safeCode = validateString(code, 'code', MAX_CODE_CHARS)
+      // T105：r:plot **不做** guard（绘图代码由应用生成，不来自 AI）；options 仅取 runId 用于取消。
+      const runOptions = parseRunOptions(rawOptions)
+      runId = runOptions.runId
+      if (runId) controller = beginRRun(runId, 'plot')
+
       const safeCsv = validateDataCsv(dataCsv)
 
       workDir = await mkdtemp(join(tmpdir(), 'rwb-plot-'))
@@ -788,7 +1150,11 @@ cat("\\n__RWB_DONE__\\n")
 `
       await writeFile(join(workDir, 'plot_script.R'), scriptContent, 'utf-8')
 
-      const { stdout, stderr } = await runRscript([join(workDir, 'plot_script.R')], { cwd: workDir })
+      // T105：--vanilla + AbortSignal（取消时终止整棵 R 进程树）
+      const { stdout, stderr } = await runRscript(['--vanilla', join(workDir, 'plot_script.R')], {
+        cwd: workDir,
+        signal: controller?.signal
+      })
 
       // 解析输出（检查 R 错误哨兵 + 找图片路径）
       const parsed = parseRScriptStdout(stdout)
@@ -822,6 +1188,20 @@ cat("\\n__RWB_DONE__\\n")
           : '未找到图表输出'
       return { success: false, base64: null, path: null, error: detail, stderr, warnings: parseRWarnings(stderr) }
     } catch (error: unknown) {
+      // T105：取消优先（与 r:execute 相同：同时检查 signal.aborted 与 AbortError）
+      if (controller && (controller.signal.aborted || isAbortError(error))) {
+        return {
+          success: false,
+          base64: null,
+          path: null,
+          error: R_CANCELLED_MESSAGE,
+          stderr: '',
+          warnings: [],
+          timedOut: false,
+          truncated: false,
+          cancelled: true
+        }
+      }
       const failure = normalizeRExecFailure(error, R_TIMEOUT_MS, R_MAX_BUFFER, 'R 绘图')
       return {
         success: false,
@@ -832,12 +1212,22 @@ cat("\\n__RWB_DONE__\\n")
         timedOut: failure.timedOut
       }
     } finally {
-      // S5: 图片已通过 base64 返回，清理临时目录
+      // T105：先从取消注册表摘除；S5: 图片已通过 base64 返回，清理临时目录
+      releaseRRun(runId, controller)
       if (workDir) {
         await rm(workDir, { recursive: true, force: true }).catch(() => {})
       }
     }
   })
+
+  // ── R 运行取消（T105） ──────────────────────
+  //
+  // 契约：`r:cancel(runId)` → `{ ok: boolean }`。
+  // - ok:true：找到了正在运行的任务并已调用 abort（r:execute / r:plot 均在 finally 中释放）；
+  //   对应的 r:execute / r:plot 随后 resolve 为 `cancelled: true`；
+  // - ok:false：runId 非法 / 任务不存在（已结束、已被取消、或被同 runId 的新任务覆盖）。
+  // 取消是幂等的：重复调用在任务尚未释放前仍返回 ok:true。
+  ipcMain.handle('r:cancel', async (_event, runId: unknown) => cancelActiveRRun(runId))
 
   // ── R 包管理 ──────────────────────
 

@@ -13,7 +13,7 @@
  * 5. 代码中不嵌入数据，数据通过 IPC dataCsv 参数传递并写入 data.csv。
  */
 
-import type { RExecuteResult, RStatus } from '@shared/types'
+import type { RExecuteResult, RStatus, RRunOptions, RCodeRiskHit } from '@shared/types'
 import { rEscape } from './utils'
 import { R_COMMON_WITH_SENTINELS, READ_CSV } from './rCommon'
 // v0.3.2 因果链五方法：实现放在 rGenerators/ 下，本类只做薄封装转发。
@@ -36,6 +36,12 @@ export interface AnalysisResult {
   errors: string[]
   /** R 运行期间产生的 warning（v0.2.6 起上浮，不再丢弃） */
   warnings?: string[]
+  /** v0.3.8 / T105：用户取消（不是失败；UI 显示「已取消」） */
+  cancelled?: boolean
+  /** v0.3.8 / T105：高危调用护栏拦截（R 未执行） */
+  blocked?: boolean
+  /** v0.3.8 / T105：护栏命中的风险项（blocked 时必有；allowRisky 执行时可能附带） */
+  riskHits?: RCodeRiskHit[]
 }
 
 export interface ParsedTable {
@@ -57,11 +63,43 @@ export class RService {
     return result
   }
 
-  static async execute(code: string, dataCsv?: string): Promise<AnalysisResult> {
+  /**
+   * 执行 R 代码。
+   *
+   * v0.3.8 / T105：可选第三参 `options`（旧调用兼容）：
+   *  - `runId` 配合 `window.api.r.cancel(runId)` 取消；
+   *  - `guard: true` 时主进程先做高危扫描，命中且未 `allowRisky` 返回 `blocked`（R 未执行）。
+   */
+  static async execute(code: string, dataCsv?: string, options?: RRunOptions): Promise<AnalysisResult> {
     if (!window.api) {
       return { success: false, output: '', tables: [], plots: [], errors: ['API 未就绪'] }
     }
-    const result: RExecuteResult = await window.api.r.execute(code, dataCsv)
+    const result: RExecuteResult = await window.api.r.execute(code, dataCsv, options)
+    if (result.blocked) {
+      // 护栏拦截：R 未执行；不要伪造「执行失败」错误——由调用方展示确认 UI
+      return {
+        success: false,
+        output: '',
+        tables: [],
+        plots: [],
+        errors: [],
+        warnings: [],
+        blocked: true,
+        riskHits: result.riskHits ?? []
+      }
+    }
+    if (result.cancelled) {
+      return {
+        success: false,
+        output: result.output || '',
+        tables: [],
+        plots: [],
+        errors: result.errors ?? [],
+        warnings: result.warnings ?? [],
+        cancelled: true,
+        riskHits: result.riskHits
+      }
+    }
     if (!result.success) {
       return {
         success: false,
@@ -69,7 +107,8 @@ export class RService {
         tables: [],
         plots: [],
         errors: result.errors && result.errors.length > 0 ? result.errors : [result.stderr || '执行失败'],
-        warnings: result.warnings ?? []
+        warnings: result.warnings ?? [],
+        riskHits: result.riskHits
       }
     }
     return {
@@ -78,7 +117,8 @@ export class RService {
       tables: [],
       plots: [],
       errors: [],
-      warnings: result.warnings ?? []
+      warnings: result.warnings ?? [],
+      riskHits: result.riskHits
     }
   }
 

@@ -5,6 +5,11 @@ name: CI
 #
 # `npm test` 是纯 Vitest（不需要安装 R），因此两个 runner 上都能跑。
 # 统计正确性验证另有 stat-validation.yml。
+#
+# v0.3.8 / T113：新增 `ui-smoke` job —— 在 Ubuntu 上用 xvfb + 真实 R + 真实 Electron（CDP）
+# 跑 scripts/shots 的最小稳定子集（主流程 / T111 软硬阻断 + T100/T101 AI mock）。
+# 它不改 `gates` 的 matrix；`npm test` 仍不依赖 Electron/R。完整走查（T105 取消、T106 恢复、
+# 英文界面等）见 scripts/shots/README.md，仍本地手动运行。
 
 on:
   push:
@@ -54,3 +59,74 @@ jobs:
 
       - name: Build (typecheck + electron-vite build)
         run: npm run build
+
+  # ── v0.3.8 / T113：最小 UI 冒烟（真实 Electron + CDP；详见 scripts/shots/README.md）──
+  # 只跑稳定子集：verify-workbench（主流程 + T111）与 verify-ai-mock（T100/T101）。
+  # 不跑：真实 AI、officecli 原生保存框、verify-r-guard-cancel（R 进程取消）、
+  #       verify-restore（双次启动 + 依赖优雅退出落盘）、英文界面。
+  ui-smoke:
+    name: ui-smoke (ubuntu · xvfb · R)
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+          cache: npm
+
+      # 应用会自行探测 PATH 上的 Rscript；descriptive / chisquare 只用 base R，不装额外 R 包。
+      - name: Setup R
+        uses: r-lib/actions/setup-r@v2
+        with:
+          r-version: 'release'
+          use-public-rspm: true
+
+      - name: Show R version
+        run: Rscript --version
+
+      # Electron 在无头 Ubuntu 上需要虚拟显示与一组 GTK/NSS/音频库；先装 xvfb（必须），
+      # 再尽力装 Electron 运行库（ubuntu-24.04 用 t64 包名，旧版用原名；两者都试一次）。
+      - name: Install xvfb and Electron runtime libraries
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends xvfb
+          sudo apt-get install -y --no-install-recommends \
+            libgtk-3-0 libnotify4 libnss3 libxss1 libxtst6 xdg-utils \
+            libatspi2.0-0 libsecret-1-0 libgbm1 libasound2 \
+            || sudo apt-get install -y --no-install-recommends \
+            libgtk-3-0t64 libnotify4 libnss3 libxss1 libxtst6 xdg-utils \
+            libatspi2.0-0t64 libsecret-1-0 libgbm1 libasound2t64
+
+      - name: Install dependencies
+        run: npm ci
+
+      - name: Build (typecheck + electron-vite build)
+        run: npm run build
+
+      # 截图/日志写到 runner.temp，失败也上传 artifact（if: always()）。
+      - name: UI smoke — main flow + T111 (xvfb, R, Electron)
+        run: >-
+          xvfb-run -a -s "-screen 0 1400x1000x24"
+          node scripts/shots/verify-workbench.mjs
+          --out "${{ runner.temp }}/ui-smoke-shots/workbench" --scale 2
+        timeout-minutes: 10
+
+      - name: UI smoke — T100/T101 AI mock (xvfb, R, Electron)
+        run: >-
+          xvfb-run -a -s "-screen 0 1400x1000x24"
+          node scripts/shots/verify-ai-mock.mjs
+          --out "${{ runner.temp }}/ui-smoke-shots/ai-mock" --scale 2
+        timeout-minutes: 10
+
+      - name: Upload UI smoke artifacts (screenshots + Electron logs)
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: ui-smoke-shots
+          path: ${{ runner.temp }}/ui-smoke-shots
+          if-no-files-found: ignore
+          retention-days: 7

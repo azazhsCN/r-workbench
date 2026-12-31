@@ -1,8 +1,10 @@
-import { useState, type CSSProperties } from 'react'
+import { useEffect, useRef, useState, type CSSProperties } from 'react'
 import { DataProvider } from './contexts/DataContext'
 import { AnalysisStepsProvider } from './contexts/AnalysisStepsContext'
 import { AIProvider } from './contexts/AIContext'
 import { RProvider } from './contexts/RContext'
+import { loadSession, patchSession } from './services/sessionStore'
+import { getModelSharingPolicy } from './services/modelSharing'
 import Sidebar from './components/Sidebar'
 import ChatPage from './pages/ChatPage'
 import WizardPage from './pages/WizardPage'
@@ -18,6 +20,34 @@ export type PageType = 'welcome' | 'chat' | 'wizard' | 'data' | 'settings'
 export default function App() {
   const [currentPage, setCurrentPage] = useState<PageType>('welcome')
   const [sidebarCollapsed, setSidebarCollapsed] = useState(false)
+  /** v0.3.8 / T106：恢复上次停留的页面；恢复完成前不写盘（避免把默认 welcome 覆盖旧值） */
+  const [pageHydrated, setPageHydrated] = useState(false)
+  const pageRestoreRef = useRef(false)
+
+  useEffect(() => {
+    if (pageRestoreRef.current) return
+    pageRestoreRef.current = true
+    let cancelled = false
+    void loadSession().then((snap) => {
+      if (cancelled) return
+      const saved = snap?.currentPage
+      if (saved === 'welcome' || saved === 'chat' || saved === 'wizard' || saved === 'data' || saved === 'settings') {
+        setCurrentPage(saved)
+      }
+      setPageHydrated(true)
+    })
+    return () => {
+      cancelled = true
+    }
+  }, [])
+
+  // 页面变化时保存（同时记录当前外发策略快照；策略本身持久化在 localStorage，重启后仍生效）
+  useEffect(() => {
+    if (!pageHydrated) return
+    void patchSession({ currentPage, modelSharingPolicy: getModelSharingPolicy() }).catch(() => {
+      /* 自动保存失败不打断使用 */
+    })
+  }, [pageHydrated, currentPage])
 
   /**
    * 页面保活：所有页面保持挂载，只切换可见性。

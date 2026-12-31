@@ -7,6 +7,7 @@
 import i18n from '../i18n'
 import { METHODS } from '../data/methodRegistry'
 import { generateGoSessionId, isOpenCodeGo } from './opencodeGo'
+import { getChatPlanInstruction } from './chatPlan'
 
 /**
  * 从方法注册表自动生成"支持的分析方法"清单（v0.3.5 / I-7）。
@@ -63,13 +64,19 @@ function systemPrompt(): string {
   // ⚠️ 必须校验替换结果：若 locale 里忘了放占位符、或将来加了新的花括号占位符，
   // 让 AI 收到字面 "{...}" 比没有清单更糟——这里做兜底检测。
   const template = tr('ai.systemPrompt')
+  // v0.3.8 / T101：在系统提示词末尾追加「r-plan 方案声明」指令。
+  // 模型必须在每个 ```r-execute 之前输出 ```r-plan JSON；ChatPage 解析后走与向导相同的
+  // checkPreconditions 门禁，并把 planId / 数据指纹写进 AnalysisStep。
+  // 放在方法清单之后（指令里引用了「支持的分析方法」清单）。
+  const planInstruction = getChatPlanInstruction(i18n.language)
   if (!template.includes('{METHOD_LIST}')) {
     // 兼容旧文案（未含占位符）：直接把清单追加到末尾，保证 AI 始终看得到方法列表
-    return `${template}\n\n## 支持的分析方法\n\n${buildMethodListPrompt()}\n`
+    return `${template}\n\n## 支持的分析方法\n\n${buildMethodListPrompt()}\n\n${planInstruction}\n`
   }
   const filled = template.replace('{METHOD_LIST}', buildMethodListPrompt())
   // 防御：替换后不应残留任何 {XXX} 形式的占位符
-  return /\{[A-Z_]+\}/.test(filled) ? filled.replace(/\{[A-Z_]+\}/g, '') : filled
+  const base = /\{[A-Z_]+\}/.test(filled) ? filled.replace(/\{[A-Z_]+\}/g, '') : filled
+  return `${base}\n\n${planInstruction}\n`
 }
 
 function dataContextMessage(dataContext: string): string {

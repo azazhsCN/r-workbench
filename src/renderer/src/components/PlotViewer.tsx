@@ -1,4 +1,4 @@
-import { useState } from 'react'
+import { useRef, useState } from 'react'
 import { useTranslation } from 'react-i18next'
 import { useData } from '../contexts/DataContext'
 import { useAI } from '../contexts/AIContext'
@@ -36,7 +36,10 @@ export default function PlotViewer({ methodId, variables, groupVar, onPlot, hide
   const [plotSrc, setPlotSrc] = useState<string | null>(null)
   const [loading, setLoading] = useState(false)
   const [error, setError] = useState<string | null>(null)
+  /** v0.3.8 / T105：取消不是失败——用 warning 色提示，不当作 error */
+  const [cancelled, setCancelled] = useState(false)
   const [selectedType, setSelectedType] = useState<string | null>(null)
+  const runIdRef = useRef<string | null>(null)
   const [interpretation, setInterpretation] = useState('')
   const [interpretLoading, setInterpretLoading] = useState(false)
   const [parsedTables, setParsedTables] = useState<Array<{ title?: string; headers: string[]; rows: (string | number)[][]; note?: string }>>([])
@@ -62,11 +65,23 @@ export default function PlotViewer({ methodId, variables, groupVar, onPlot, hide
 
   if (plots.length === 0) return null
 
+  /** v0.3.8 / T105：停止当前绘图/配套分析的 R 任务 */
+  const handleCancelPlot = async () => {
+    const runId = runIdRef.current
+    if (!runId) return
+    try {
+      await window.api?.r?.cancel(runId)
+    } catch {
+      /* 竞态：任务可能刚好结束；最终状态以 plot/execute 返回为准 */
+    }
+  }
+
   const handleGeneratePlot = async (type: string) => {
     if (!dataset) return
     setSelectedType(type)
     setLoading(true)
     setError(null)
+    setCancelled(false)
     setPlotSrc(null)
 
     try {
@@ -86,7 +101,13 @@ export default function PlotViewer({ methodId, variables, groupVar, onPlot, hide
         return
       }
 
-      const result = await window.api.r.plot(code, csv)
+      const runId = `run-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 10)}`
+      runIdRef.current = runId
+      const result = await window.api.r.plot(code, csv, { runId })
+      if (result.cancelled) {
+        setCancelled(true)
+        return
+      }
 
       if (result.success && result.base64) {
         setPlotSrc(`data:image/png;base64,${result.base64}`)
@@ -106,7 +127,13 @@ export default function PlotViewer({ methodId, variables, groupVar, onPlot, hide
         if (!hideAnalysis) {
           const analysisCode = generateAnalysisCode(methodId, variables, groupVar)
           if (analysisCode) {
-            const analysisRes = await RService.execute(analysisCode, csv)
+            const analysisRunId = `run-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 10)}`
+            runIdRef.current = analysisRunId
+            const analysisRes = await RService.execute(analysisCode, csv, { runId: analysisRunId })
+            if (analysisRes.cancelled) {
+              setCancelled(true)
+              return
+            }
             if (analysisRes.success && analysisRes.output) {
               const parsed = parseROutput(analysisRes.output, parserTranslator)
               setParsedTables(parsed.tables)
@@ -130,6 +157,7 @@ export default function PlotViewer({ methodId, variables, groupVar, onPlot, hide
     } catch (e: unknown) {
       setError((e as Error).message || t('plot.error.fail'))
     } finally {
+      runIdRef.current = null
       setLoading(false)
     }
   }
@@ -137,7 +165,7 @@ export default function PlotViewer({ methodId, variables, groupVar, onPlot, hide
   return (
     <div style={{ marginTop: 20 }}>
       {/* 图表类型选择 */}
-      <div style={{ display: 'flex', gap: 8, marginBottom: 16, flexWrap: 'wrap' }}>
+      <div style={{ display: 'flex', gap: 8, marginBottom: 16, flexWrap: 'wrap', alignItems: 'center' }}>
         {plots.map((p) => (
           <button
             key={p.type}
@@ -148,7 +176,28 @@ export default function PlotViewer({ methodId, variables, groupVar, onPlot, hide
             📊 {t(plotLabelKey[p.label] || p.label)}
           </button>
         ))}
+        {loading && (
+          <button type="button" className="btn btn-secondary btn-sm" onClick={() => void handleCancelPlot()}>
+            ⏹️ {t('r.cancel')}
+          </button>
+        )}
       </div>
+
+      {/* 已取消（T105：不是失败，用提示色而非错误红） */}
+      {cancelled && (
+        <div
+          style={{
+            background: 'var(--warning-bg)',
+            border: '1px solid var(--warning)',
+            borderRadius: 'var(--radius-md)',
+            padding: 12,
+            marginBottom: 16,
+            fontSize: 13
+          }}
+        >
+          ⏹️ {t('r.cancelled')}
+        </div>
+      )}
 
       {/* 加载状态 */}
       {loading && (

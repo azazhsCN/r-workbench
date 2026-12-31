@@ -4,7 +4,7 @@
 
 [![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](LICENSE)
 [![Platform](https://img.shields.io/badge/platform-Windows%20%7C%20macOS%20%7C%20Linux-lightgrey.svg)]()
-[![Version](https://img.shields.io/badge/version-v0.3.7-blue.svg)]()
+[![Version](https://img.shields.io/badge/version-v0.3.8-blue.svg)]()
 [![Languages](https://img.shields.io/badge/languages-中文%20%7C%20English-brightgreen.svg)]()
 
 [中文](README.md) | **English**
@@ -68,11 +68,15 @@ expandable step card. Select several steps and export them as one Word report wi
 
 ## Why R Workbench
 
-### 🔒 Your data never leaves your machine
+### 🔒 Statistics run locally; what AI sees is under your control (no raw rows by default)
 
-All statistical computation runs through the R installation on your own computer. **Data files are never uploaded anywhere.** No cloud, no account binding, no internet connection required to run an analysis. For survey microdata, clinical records, or unpublished research data, this is often a hard requirement.
+All statistical computation runs through the R installation on your own computer. **Data files are never uploaded to an R Workbench server**, no account binding is required, and analyses can run fully offline when no AI provider is configured. For survey microdata, clinical records, or unpublished research data, this is often a hard requirement.
 
-It also means your analytical capability is limited only by the **local R ecosystem** — not by how many methods a platform chooses to expose.
+But distinguish “statistical analysis” from “AI assistance”: **once an AI provider is configured, AI chat and result interpretation send the selected context to the provider you chose** (OpenAI / DeepSeek / Qwen / Moonshot (Kimi) / OpenCode Go / custom endpoint, etc.). By default R Workbench sends only the **data profile and aggregate statistics** (column names, types, missingness, mean/SD/skewness, etc.) plus summaries of executed steps — **no raw data rows and no raw R output**. Auto-detected identifier columns (ID, student number, name, phone, national ID, email, address, etc.) and user-defined sensitive columns are excluded. You can explicitly enable up to 5 preview rows or raw R output in **Settings → Data visible to AI**; a one-time notice appears before the first send, and you can expand “what will be sent to AI” before sending.
+
+⚠️ This is **data minimisation, not an anonymisation guarantee**: if you enable preview/raw output, or identities can be inferred from the remaining columns, the app makes no anonymisation promise. Your provider’s own data-retention and training policies apply. Check your compliance requirements before sending.
+
+It also means that, without an AI provider configured, your analytical capability is limited only by the **local R ecosystem** — not by how many methods a platform chooses to expose.
 
 ### ✅ The numbers come from real computation, not from the AI
 
@@ -119,30 +123,68 @@ No subscription, no per-use billing, no feature gating. Read all the source, mod
   the wizard result page and the chat page share one expandable card showing parameters, three-line tables,
   charts, diagnostics and warnings, AI interpretation, R code and raw output. Charts generated in the wizard
   become part of the step (saveable as PNG, included in reports) instead of living only in a temporary preview.
-- **Incremental analysis** (T52): the chat context now includes a **data profile** (mean / SD / skewness /
-  unique values / scale items / grouping hints) + a **5-row preview** + **summaries of executed steps**
-  (method / parameters / key values / diagnostics / table titles). On the next turn the AI can see the t, p, r
-  values it produced last time and build on them instead of guessing from scratch.
+- **Incremental analysis** (T52 / T100): the chat context includes a **data profile** (mean / SD / skewness /
+  unique values / scale items / grouping hints) + **summaries of executed steps** (method / parameters /
+  key values / diagnostics / table titles). Raw data preview is off by default; only when you explicitly
+  enable it in **Settings → Data visible to AI** are up to 5 rows attached (sensitive columns still hidden).
+  On the next turn the AI can see the t, p, r values it produced last time and build on them instead of
+  guessing from scratch.
 - **Multi-analysis report** (T53): select several analysis steps and export them into one Word document;
   each section has a numbered heading, three-line tables, AI interpretation and captioned figures
   (`Figure 1-1: Histogram`). Up to 30 sections / 50 tables / 30 figures, each PNG ≤ 8 MB. When OfficeCLI is
   unavailable the export degrades to a multi-section HTML report with figures.
-- **Statistical preconditions** (T54): before a wizard run starts, the app checks the method assumptions —
+- **Statistical preconditions** (T54 / T111): before a wizard run starts, the app checks the method assumptions —
   sample size, number of groups, constant columns, expected chi-square frequencies, logistic class counts,
   factor-analysis sample thresholds, duplicate roles and variable types. When a check fails the run is **not**
   executed; the reason and an alternative are shown (e.g. a 3-group t-test becomes a one-way ANOVA suggestion).
-  Covers all 24 methods.
-- **AI number verification** (T55): numbers quoted in the AI interpretation are checked against the result
-  tables, key values and diagnostics (reasonable rounding and scientific notation allowed). Unmatched tokens
-  are flagged with their context under the interpretation for manual review. This checks number presence only;
-  it does not replace human review of meaning or label pairing.
+  Covers all 24 methods. Since v0.3.8, two “proceed with caution” warnings — low expected chi-square
+  frequencies and small logistic class counts — can be overridden by explicitly choosing
+  “I understand the risk, run anyway”; all hard blocks remain non-overridable. Every run records its
+  precondition result.
+- **AI number verification** (T55 / T112): numbers quoted in the AI interpretation are checked against the result
+  tables, key values and diagnostics (reasonable rounding, scientific notation and percentage forms such as
+  writing 0.780 as 78.0% allowed). Unmatched tokens are flagged with their context under the interpretation
+  for manual review. This checks number presence only; it does not replace human review of meaning or label pairing.
+
+### 🛡️ Trust & safety baseline (v0.3.8)
+
+- **Controlled AI egress**: by default only the data profile, aggregate statistics and summaries of executed
+  steps are sent; raw rows = 0 and raw R output is off. Identifier columns are auto-detected and sensitive
+  columns can be customised; a one-time notice appears before the first send and “what will be sent to AI”
+  can be expanded before sending. See “🔐 Data visible to AI” below.
+- **Dataset fingerprint & staleness**: every step records the fingerprint of the dataset it ran on. When the
+  data changes, older steps are marked “data has changed”; they are excluded from the AI context and from
+  reports by default (including them requires an explicit checkbox and confirmation).
+- **Output completeness / diagnostics**: per-method output contracts check whether required outputs are
+  present and distinguish completed, completed with diagnostic warnings, completed with failed diagnostics,
+  incomplete and not assessed. Missing items and diagnostic problems are surfaced on the step card and
+  before report export.
+- **Stop R**: a running R task can be stopped at any time (chat, wizard and plots); cancelled steps are marked
+  “Cancelled” and do not trigger an AI interpretation.
+- **High-risk R code confirmation**: AI-generated R code is scanned before execution for shell commands,
+  file mutations, network access, dynamic execution and similar high-risk calls. It does not run by default
+  and requires confirmation; wizard-generated R code is not affected.
+- **Session restore**: after a restart the previous chat messages, analysis steps and current page are
+  restored; until the original data is loaded again, old steps show “data has changed”, which clears once
+  the same data is reloaded.
 
 ### 💬 AI Chat Analysis
 - Describe your analysis needs in natural language — no need to remember statistical terminology or menu paths
 - The AI generates R code and explains it line by line
 - Run with one click and get a three-line table + chart + AI interpretation
-- **Incremental context** (v0.3.7): the AI sees the data profile, a preview and key statistics from previous steps, so follow-up questions build on earlier results
+- **Incremental context** (v0.3.7+): the AI sees the data profile, key statistics from previous steps, and — only if you explicitly enable it — a limited preview (no raw rows by default), so follow-up questions build on earlier results
+- **Controlled egress** (v0.3.8): by default only profiles and aggregates are sent — no raw rows and no raw R output; identifier columns are auto-detected, sensitive columns can be customised, and you get a one-time notice plus a pre-send preview in **Settings → Data visible to AI**
+- **Plan declaration & pre-run checks** (v0.3.8): before emitting R code the AI declares the method and variables/groups; recognised methods are checked against the preconditions first, and a failed check blocks automatic execution with the reason and an alternative
+- **Stop & risk confirmation** (v0.3.8): stop a running R task with “Stop R”; code matching high-risk rules does not run until you confirm
 - Works with OpenAI / DeepSeek / Qwen / Moonshot (Kimi) / **OpenCode Go** and other compatible endpoints, including local models (Ollama / LM Studio)
+
+### 🔐 Data visible to AI (v0.3.8)
+
+- **Summary only by default**: only the data profile, aggregate statistics and summaries of executed steps are sent; 0 raw rows and raw R output off
+- **Sensitive columns**: auto-detected Chinese/English identifier columns (ID, student number, name, phone, national ID, email, address, medical record number, subject ID, etc.) plus custom exact column names; sensitive columns are excluded from the profile, preview and interpretation tables, and steps that reference them are omitted from the step summary
+- **Adjustable**: Settings → Data visible to AI: allow data preview (1–5 rows), send raw R output, restore defaults
+- **Transparent**: a one-time notice before the first send (what is sent, which provider, where to change it) and an expandable “what will be sent to AI” preview before sending
+- **Boundary**: data minimisation ≠ an anonymisation guarantee
 
 ### 📊 Wizard Analysis
 - 24 common statistical methods:
@@ -176,8 +218,8 @@ No subscription, no per-use billing, no feature gating. Read all the source, mod
     measurement + structural model, CFI / TLI / RMSEA / SRMR
 - Step-by-step guidance with **named variable roles** (mediation/moderation-style methods
   ask for X, M, Y, W explicitly instead of relying on positional meaning)
-- **Pre-run statistical preconditions** (v0.3.7): when assumptions fail the run is blocked with the reason and an alternative (see above)
-- **Every result is a step card** (v0.3.7): expand it for parameters, R code, diagnostics and raw output; generated charts are stored with the step
+- **Pre-run statistical preconditions** (v0.3.7 / v0.3.8): when assumptions fail the run is blocked with the reason and an alternative (see above); two soft warnings can be overridden after confirmation
+- **Every result is a step card** (v0.3.7 / v0.3.8): expand it for parameters, R code, diagnostics and raw output; generated charts are stored with the step; the header shows completion status and precondition result, flags stale data, and lets you stop a running R task
 - Automatic R code generation and execution — no formulas to write
 - **No extra R packages required**: every method relies only on base R and stats
   (EFA, **CFA** and **SEM** included — neither CFA nor SEM depends on `lavaan`;
@@ -207,6 +249,7 @@ No subscription, no per-use billing, no feature gating. Read all the source, mod
 - AI-generated interpretation written in the style of a paper's Results section
 - One-click copy to Word (three-line table formatting preserved)
 - **Multi-analysis reports** (v0.3.7): click "Export Word report" on a wizard result or in the chat page, select several steps and get one Word document with section headings, three-line tables, AI interpretations and captioned figures; degrades to a multi-section HTML report when OfficeCLI is unavailable
+- **Pre-export checks** (v0.3.8): steps whose data has changed are not selected by default; incomplete outputs, failed diagnostics, untested preconditions and overridden soft warnings are all listed before export
 - Single-analysis export (the wizard's "Export Report") is retained; table titles, headers and notes follow the interface language (English in the English UI, v0.3.7 D07)
 - Figures are the PlotViewer's 300 DPI PNGs (1800×1200, inserted 6 in wide in reports)
 
@@ -292,8 +335,10 @@ Implementation notes:
 - Requests identify themselves with `User-Agent: R-Workbench/<version>`
 - A key without a Go subscription gets a clear message (403 `EntitlementError`), distinct from "invalid key" (401)
 - ⚠️ OpenCode Go is a **third-party model gateway** (opencode.ai): AI chat and result interpretation send prompt
-  content to that gateway; **statistical analysis itself still runs in your local R**. Data retention and training
-  policies vary by model — see the [OpenCode docs](https://opencode.ai/zh/docs/console/go/).
+  content to that gateway; **statistical analysis itself still runs in your local R**. What is sent is governed by
+  **Settings → Data visible to AI** (by default profiles and aggregates only — no raw rows and no raw R output;
+  identifier columns are hidden automatically), and a one-time notice appears before the first send. Data retention
+  and training policies vary by model — see the [OpenCode docs](https://opencode.ai/zh/docs/console/go/).
   R Workbench is not on OpenCode's "validated clients" list, so compatibility is not guaranteed; you can switch
   back to another provider at any time.
 
@@ -367,6 +412,8 @@ The script **exits non-zero when any assertion fails**, so it works directly as 
 it captures R's stderr so that "warning-only" defects such as `sprintf` argument mismatches
 (silently dropped fields) count as failures. Since v0.2.6 it validates the application's
 actually-generated code rather than a byte-identical copy of the reference implementation.
+Since v0.3.8 the script switches to UTF-8 automatically under C/POSIX locales, and CI verifies that the
+committed validation results are 1215/1215 PASS.
 
 - Scripts: `scripts/validate/run_validation.R` (fixtures generated by `generate_fixtures.mjs`)
 - Results: `scripts/validate/VALIDATION_RESULTS.md`

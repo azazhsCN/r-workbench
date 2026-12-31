@@ -657,11 +657,30 @@ function parseDescriptive(output: string, tables: TableData[], kv: Record<string
   const rows: (string | number)[][] = []
   let totalN = 0
   const info = new Map<string, { missing: number; total: number }>()
-  for (const line of tagged(output, '__INFO__')) {
+  // v0.3.8 修复：R 生成器输出的是 `__INFO__:<变量>|缺失=N|总计=M`（冒号形式）。
+  // 旧实现用 tagged(output, '__INFO__') 只收 `__INFO__|` 开头的行，导致这里永远收不到，
+  // 三线表「缺失」列恒为「—」——单测 fixture 也写冒号形式却没断言该列，所以此前未暴露。
+  // 两种形态都兼容：冒号形式（当前生成器）与旧管道形式 `__INFO__|var|缺失=N|总计=M`。
+  const infoLines = output
+    .split('\n')
+    .map((l) => l.trim())
+    .filter((l) => l.startsWith('__INFO__:') || l.startsWith('__INFO__|'))
+  for (const line of infoLines) {
     const f = fields(line)
-    const varName = (f[1] ?? '').replace(/^__INFO__:/, '')
-    const missing = toNum((f[2] ?? '').replace('缺失=', ''))
-    const total = toNum((f[3] ?? '').replace('总计=', ''))
+    let varName = ''
+    let missingTok = ''
+    let totalTok = ''
+    if (line.startsWith('__INFO__:')) {
+      varName = (f[0] ?? '').slice('__INFO__:'.length).trim()
+      missingTok = f.find((x) => x.startsWith('缺失=')) ?? ''
+      totalTok = f.find((x) => x.startsWith('总计=')) ?? ''
+    } else {
+      varName = (f[1] ?? '').replace(/^__INFO__:/, '').trim()
+      missingTok = f[2] ?? ''
+      totalTok = f[3] ?? ''
+    }
+    const missing = toNum(missingTok.replace('缺失=', ''))
+    const total = toNum(totalTok.replace('总计=', ''))
     if (varName) info.set(varName, { missing: missing ?? 0, total: total ?? 0 })
   }
 

@@ -27,8 +27,15 @@
 #
 # 用法（项目根目录）：
 #   Rscript scripts/validate/prove_failure_ability.R
-#   退出码 0 = 八处注入都成功让断言变红（即验证脚本确实有判别力）
+#   退出码 0 = 全部注入都成功让断言变红（即验证脚本确实有判别力）
 #   退出码 1 = 基线不干净，或注入未被捕获（验证脚本存在盲区）
+#   退出码 2 = harness 自身运行出错（如注入点未唯一匹配、注入副本语法错误）
+#   退出码 130 = 被 Ctrl-C（SIGINT）中断（已清理临时产物并恢复结果文件）
+#
+# v0.3.8 / T110：运行前备份 VALIDATION_RESULTS.md；无论正常结束、抛错还是被中断，
+#   退出时都会清理 `_failure_demo.R` / `_hooked_demo` 并恢复干净基线，避免注入
+#   实验把带 FAIL 的结果留在仓库里（历史上发生过两次）。硬杀（SIGKILL / 关闭终端）
+#   无法执行 R 收尾代码，这类情况由 CI 的提交版断言与下一次运行兜底。
 # ============================================================================
 
 script_arg <- grep("^--file=", commandArgs(trailingOnly = FALSE), value = TRUE)
@@ -60,6 +67,11 @@ run_validator <- function(file, gen_dir = GEN_DIR) {
 # 对"篡改过的 fixture 目录"跑一次验证（用于第 10 处注入：绕过统一入口）
 run_validator_dir <- function(gen_dir) run_validator(VALIDATOR, gen_dir)
 
+# 主体包在函数里：R 的顶层 on.exit() 不生效（不会在异常/中断时执行），只有函数
+# 内的 on.exit 才能在退出时无条件清理与恢复。早期退出一律 return(退出码)，由
+# 文件末尾的 run_harness_with_restore() 统一收尾后再 quit()（quit() 不会触发 on.exit）。
+run_harness <- function(snapshot_clean = function() invisible(NULL)) {
+
 # ── 第 0 步：基线必须全 PASS ────────────────────────────────────────────────
 # 这是本 harness 最重要的一步。基线有 FAIL 时后续注入毫无证明力。
 cat("== 第 0 步：检查基线是否全 PASS ==\n")
@@ -68,11 +80,22 @@ cat("   基线：", if (length(base$summ) > 0) base$summ[1] else "(未能读取�
 cat("   基线退出码 =", base$status, "  基线 FAIL 数 =", length(base$fails), "\n")
 if (base$status != 0L || length(base$fails) > 0) {
   cat("\n>>> 基线不干净，注入实验无意义。先修好基线再跑本 harness。\n")
-  cat("    基线 FAIL 明细（最多 10 条）：\n")
-  cat(head(base$fails, 10), sep = "\n")
-  quit(status = 1)
+  if (base$status != 1L && length(base$fails) == 0) {
+    # 例如 locale 自适应失败（exit 2）或脚本早退：打印日志尾部给出可操作线索
+    cat("    基线未产出 FAIL 行；最后 20 行输出：\n")
+    cat(paste0("      ", tail(base$log, 20)), sep = "\n")
+    cat("\n")
+  }
+  if (length(base$fails) > 0) {
+    cat("    基线 FAIL 明细（最多 10 条）：\n")
+    cat(head(base$fails, 10), sep = "\n")
+  }
+  return(1L)
 }
 cat("   >>> 基线全 PASS，可以开始注入。\n")
+# 基线刚重写过 VALIDATION_RESULTS.md：把它记为“本轮干净快照”，供运行前文件
+# 缺失/已被上一次硬杀污染时在收尾阶段修复（见 run_harness_with_restore）。
+snapshot_clean()
 
 # ── 注入 ────────────────────────────────────────────────────────────────────
 src <- readLines(VALIDATOR, warn = FALSE)
@@ -197,8 +220,8 @@ src <- inject(src, "    sb_ref <- if (is.finite(r_ref) && r_ref > -1) 2 * r_ref 
 
 tmp <- file.path(SCRIPT_DIR, "_failure_demo.R")
 writeLines(src, tmp)
-# 注意：on.exit() 只在函数内绑定到函数退出；脚本顶层不会触发，
-# 因此这里必须显式清理（否则会留下 _failure_demo.R 污染下一次运行）。
+# 注意：这里显式清理，保证注入副本在进入后续步骤前就被删掉；
+# 最外层包装器里还有无条件清理（on.exit）兜底，异常/中断时也不会留下它。
 cleanup <- function() unlink(tmp, force = TRUE)
 cat("   已写入临时副本：", tmp, "\n", sep = "")
 
@@ -206,9 +229,12 @@ run <- run_validator(tmp)
 cleanup()
 
 # ⚠️ 注入副本运行时会把 VALIDATION_RESULTS.md 覆盖成"带注入 FAIL"的版本。
-# 那是一个**故意制造的失败**，绝不能留在仓库里冒充真实验证结果
-# （否则下次有人看这个文件会以为基线是红的）。
-# 因此注入实验结束后立刻重跑一次干净版本，把结果文件恢复成真实基线。
+# 后面的 (10) _hooked_demo 实验还会再写一次（fixtures 目录变成 _hooked_demo）。
+# 那是一个**故意制造的失败**，绝不能留在仓库里冒充真实验证结果。
+# 因此：
+#   1) 这里先重跑一次干净版本，确认基线依然全 PASS 并打印汇总（原恢复逻辑）；
+#   2) 最外层 run_harness_with_restore() 在退出时（正常/异常/中断）无条件清理
+#      临时产物，并用运行前备份（或本轮干净快照）最终恢复 VALIDATION_RESULTS.md。
 cat("\n== 恢复 VALIDATION_RESULTS.md 为真实基线结果 ==\n")
 restore <- run_validator(VALIDATOR)
 if (restore$status == 0L && length(restore$fails) == 0) {
@@ -283,7 +309,7 @@ if (run$status != 0L && length(run$fails) == 0 && length(run$summ) == 0) {
   cat("    需要多行时必须用 paste0(..., \"\\n\", ...)，不能写成字面 `n。\n")
   cat("    注入副本输出（前 20 行）：\n")
   cat(head(run$log, 20), sep = "\n")
-  quit(status = 2L)
+  return(2L)
 }
 
 # 十二处注入必须各自造成至少一条断言变红 —— 逐一核对，
@@ -323,8 +349,134 @@ cat("\n")
 if (ok) {
   cat("==> 通过：", length(probe), "处注入均使对应断言变红且退出码为 1，验证脚本具备失败能力。\n", sep = "")
   cat("    （基线 = 全 PASS，注入后 = ", length(run$fails), " 条 FAIL，对比明确。）\n", sep = "")
-  quit(status = 0)
+  return(0L)
 } else {
   cat("==> 失败：存在未被捕获的注入，验证脚本有盲区。\n")
-  quit(status = 1)
+  return(1L)
 }
+}
+
+# ── T110：备份 + 无条件恢复包装器 ──────────────────────────────────────────
+# 背景：注入副本与 _hooked_demo 实验都会把 VALIDATION_RESULTS.md 重写成
+#   "带注入 FAIL / fixtures 目录 _hooked_demo" 的版本。旧版只在正常跑到末尾时
+#   重跑干净版恢复，中途 stop()/异常/中断就会把失败产物留在仓库里（历史上发生过
+#   两次：v0.3.2 与 v0.3.6 后的 4f29ea8）。而且 (10) _hooked_demo 实验在旧的
+#   "重跑干净版"之后运行，即使正常跑完也会留下 _hooked_demo 版本。
+# 现在：运行前把 VALIDATION_RESULTS.md 备份到 tempdir；主体在 run_harness() 里跑，
+#   收尾（正常 return、error、interrupt 都会到达；on.exit 兜底）时：
+#     1) 无条件清理 `_failure_demo.R` 与 `_hooked_demo`；
+#     2) 恢复 VALIDATION_RESULTS.md：
+#        - 运行前文件本身是干净基线 → 逐字节还原（文件内生成时间不变 → git 无 diff）；
+#        - 运行前文件缺失 / 已被上一次硬杀污染 → 用本轮基线验证通过后的干净快照
+#          修复（"下次运行兜底"，不会把污染再恢复回来）；
+#        - 运行前文件不干净且本轮基线也没过 → 原样还原（不掩盖问题）。
+#   硬杀（SIGKILL / 任务管理器结束进程 / 关闭终端）无法执行任何 R 收尾代码；
+#   这类情况由 CI 的提交版断言与下一次运行兜底。
+is_clean_validation_results <- function(path) {
+  if (!file.exists(path)) return(FALSE)
+  lines <- tryCatch(readLines(path, warn = FALSE, encoding = "UTF-8"),
+                    error = function(e) character(0))
+  if (length(lines) == 0) return(FALSE)
+  lines <- sub("\r$", "", lines, useBytes = TRUE)
+  no_fail_rows <- !any(grepl("\\| FAIL \\|$", lines, useBytes = TRUE))
+  total_zero_fail <- any(grepl("PASS [0-9]+ / FAIL 0", lines, useBytes = TRUE))
+  summary_all_pass <- any(grepl("PASS ([0-9]+) / \\1\\*\\*$", lines, perl = TRUE, useBytes = TRUE))
+  fixtures_generated <- any(grepl("^fixtures .*generated$", lines, useBytes = TRUE)) &&
+    !any(grepl("_hooked_demo", lines, fixed = TRUE, useBytes = TRUE))
+  no_fail_rows && total_zero_fail && summary_all_pass && fixtures_generated
+}
+
+run_harness_with_restore <- function(fn) {
+  results_path <- file.path(SCRIPT_DIR, "VALIDATION_RESULTS.md")
+  demo_copy <- file.path(SCRIPT_DIR, "_failure_demo.R")
+  hooked_dir <- file.path(SCRIPT_DIR, "_hooked_demo")
+  backup_dir <- tempfile("rwb_oracle_failure_")
+  dir.create(backup_dir, recursive = TRUE, showWarnings = FALSE)
+  backup_path <- file.path(backup_dir, "VALIDATION_RESULTS.before.md")
+  clean_path <- file.path(backup_dir, "VALIDATION_RESULTS.clean.md")
+
+  results_existed <- file.exists(results_path)
+  backup_clean <- FALSE
+  clean_snapshot_ok <- FALSE
+  finished <- FALSE
+
+  if (results_existed) {
+    if (!isTRUE(file.copy(results_path, backup_path, overwrite = TRUE))) {
+      unlink(backup_dir, recursive = TRUE, force = TRUE)
+      stop("无法备份 ", results_path, " 到临时目录；为避免污染基线，本次注入实验不运行。")
+    }
+    backup_clean <- is_clean_validation_results(backup_path)
+  }
+
+  # 基线全 PASS 时由 run_harness() 调用：此刻的结果文件是本轮刚生成的干净基线。
+  snapshot_clean <- function() {
+    ok <- isTRUE(file.copy(results_path, clean_path, overwrite = TRUE)) &&
+      is_clean_validation_results(clean_path)
+    clean_snapshot_ok <<- ok
+    if (!ok) cat("!! 警告：本轮干净基线快照保存失败（不影响注入实验本体）\n")
+    invisible(ok)
+  }
+
+  restore_state <- function(report = TRUE) {
+    if (finished) return(TRUE)
+    unlink(demo_copy, force = TRUE)
+    unlink(hooked_dir, recursive = TRUE, force = TRUE)
+    ok <- TRUE
+    source_label <- ""
+    if (results_existed && backup_clean) {
+      ok <- isTRUE(file.copy(backup_path, results_path, overwrite = TRUE))
+      source_label <- "运行前备份（干净基线，逐字节一致；文件内生成时间未变）"
+    } else if (clean_snapshot_ok) {
+      ok <- isTRUE(file.copy(clean_path, results_path, overwrite = TRUE))
+      source_label <- "本轮基线验证生成的干净快照（运行前文件缺失或已被污染）"
+    } else if (results_existed) {
+      ok <- isTRUE(file.copy(backup_path, results_path, overwrite = TRUE))
+      source_label <- "运行前备份（运行前并非干净基线，本轮基线也未通过，未做修复）"
+    } else {
+      ok <- isTRUE(unlink(results_path, force = TRUE) == 0L)
+      source_label <- "运行前无此文件且本轮无干净快照 → 已移除本次生成的文件"
+    }
+    if (!ok) {
+      cat("!! 警告：无法恢复 VALIDATION_RESULTS.md；备份保留在：", backup_dir, "\n", sep = "")
+      return(FALSE)
+    }
+    unlink(backup_dir, recursive = TRUE, force = TRUE)
+    finished <<- TRUE
+    if (report) {
+      cat(">> 收尾：已清理 _failure_demo.R / _hooked_demo；VALIDATION_RESULTS.md 来源：",
+          source_label, "\n", sep = "")
+    }
+    TRUE
+  }
+
+  on.exit(invisible(tryCatch(
+    restore_state(report = TRUE),
+    error = function(e) cat("!! 警告：收尾时出错：", conditionMessage(e), "\n", sep = "")
+  )), add = TRUE)
+
+  status <- tryCatch(
+    fn(snapshot_clean),
+    error = function(e) {
+      cat("\n!! 注入实验脚本自身出错（不是“注入未被捕获”）：", conditionMessage(e), "\n", sep = "")
+      cat("   请修复后重跑；临时产物与 VALIDATION_RESULTS.md 会自动清理/恢复。\n")
+      2L
+    },
+    interrupt = function(e) {
+      cat("\n!! 注入实验被中断（Ctrl-C / SIGINT）；正在清理临时产物并恢复 VALIDATION_RESULTS.md。\n")
+      130L
+    }
+  )
+  if (is.null(status) || length(status) != 1L || is.na(status)) status <- 2L
+  status <- as.integer(status)
+
+  # 显式收尾（正常路径）：恢复失败必须反映到退出码，不能带着未恢复的仓库报"通过"。
+  finish_ok <- tryCatch(restore_state(report = TRUE), error = function(e) {
+    cat("!! 警告：收尾时出错：", conditionMessage(e), "\n", sep = "")
+    FALSE
+  })
+  if (!finish_ok && status == 0L) status <- 2L
+  status
+}
+
+status <- run_harness_with_restore(run_harness)
+quit(status = status, save = "no")

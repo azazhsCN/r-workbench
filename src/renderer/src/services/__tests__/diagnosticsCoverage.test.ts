@@ -32,6 +32,7 @@ import {
   truncateRawOutput,
   buildInterpretPrompt
 } from '../interpretService'
+import { DEFAULT_MODEL_SHARING_POLICY } from '../modelSharing'
 
 /**
  * CI 的 runner 默认语言是英文（本地开发是中文），而下方若干断言用中文标签切分
@@ -421,7 +422,7 @@ describe('interpretService：rawOutput 按行截断并优先保留关键行', ()
     for (const line of raw.split('\n')) expect(kept).toContain(line)
   })
 
-  it('buildInterpretPrompt 端到端：超长输出的尾部 CONCL/NOTE 仍进入 prompt', () => {
+  it('buildInterpretPrompt 端到端（显式开启 sendRawOutput）：超长输出的尾部 CONCL/NOTE 仍进入 prompt', () => {
     // ⚠️ 这条是补出来的。第一版只测了 truncateRawOutput() 这个纯函数，
     // 结果我把 buildInterpretPrompt 里的调用退回 `substring(0, 2000)` 后，
     // 28 个测试**全部照常通过** —— 纯函数测了、调用点没测，等于没测。
@@ -439,7 +440,13 @@ describe('interpretService：rawOutput 按行截断并优先保留关键行', ()
       ].join('\n'),
       diagnostics: []
     }
-    const prompt = buildInterpretPrompt(analysis)
+    // v0.3.8 / T100：默认策略不再发送 rawOutput；本用例验证的是「显式开启后」的
+    // 截断调用点仍保留尾部关键行，因此显式传入 sendRawOutput: true 的 policy。
+    // 默认策略不发 rawOutput 的反向断言见 __tests__/dataContext-egress.test.ts。
+    const prompt = buildInterpretPrompt(analysis, {
+      ...DEFAULT_MODEL_SHARING_POLICY,
+      sendRawOutput: true
+    })
     const rawSection = prompt.split('原始 R 输出：')[1] ?? ''
     expect(rawSection, '未找到原始输出段').not.toBe('')
     expect(rawSection, '尾部 CONCL 被切掉了（调用点仍在用 substring）').toContain('CONCL|结构模型整体可接受')

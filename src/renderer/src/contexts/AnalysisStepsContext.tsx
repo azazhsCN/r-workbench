@@ -8,8 +8,13 @@
  *   - T53 的「报告实体」要从同一条列表里勾选步骤导出 Word。
  * 两个页面是兄弟组件且常驻挂载（App 页面保活），跨页面共享只能放在共同的 Provider 里。
  *
- * 数据集切换时清空 steps：旧数据的结果不能被新数据的分析/报告引用
- * （否则会出现"报告里是 A 数据的表，页头写 B 数据"的静默错配——类似 v0.3.2 的变量角色错配）。
+ * v0.3.8 / T101：不再"数据集切换就清空"。旧步骤保留展示，但通过 `datasetFingerprint` 判断
+ * 是否与当前数据一致（`isStepStale`）；过期步骤默认不进 AI 上下文 / 不进入报告（可显式覆盖）。
+ * 这样既不会把旧数据的结果错配给新数据，也不会让用户一导入数据就丢掉历史结果。
+ *
+ * v0.3.8 / T106：启动时从 `userData/session-v1.json` 恢复 steps（含卡片 / 表 / 图）；
+ * 之后自动保存（防抖 500ms）。数据集本身不持久化——恢复后的步骤在数据未重新导入时按 stale 展示，
+ * 重新导入同一份数据（指纹一致）即恢复为有效。清空会话由页面的「清空会话」按钮调用 `clearSteps()`。
  */
 import {
   createContext,
@@ -23,6 +28,7 @@ import {
 } from 'react'
 import { useData } from './DataContext'
 import type { AnalysisStep, StepPlot } from '../services/analysisSteps'
+import { loadSession, patchSession } from '../services/sessionStore'
 
 interface AnalysisStepsValue {
   steps: AnalysisStep[]
@@ -34,22 +40,67 @@ interface AnalysisStepsValue {
   appendPlot: (id: string, plot: StepPlot) => void
   removeStep: (id: string) => void
   clearSteps: () => void
+  /** 当前数据集指纹（用于 isStepStale；无数据为 null） */
+  datasetFingerprint: string | null
+  /** 启动时是否已尝试恢复会话（恢复完成前不要触发自动保存） */
+  hydrated: boolean
+  /** 从上次会话恢复的保存时间（ISO）；没有恢复任何内容则为 null */
+  restoredAt: string | null
+  /** 上次会话记录的数据集标识（可能对应当前数据，也可能是恢复出来的旧数据） */
+  restoredDataset: { name: string; fingerprint: string } | null
 }
 
 const AnalysisStepsContext = createContext<AnalysisStepsValue | null>(null)
 
-export function AnalysisStepsProvider({ children }: { children: ReactNode }) {
-  const { dataset } = useData()
-  const [steps, setSteps] = useState<AnalysisStep[]>([])
-  // 首次挂载（dataset=null）不触发清空；之后 dataset 引用变化才清空
-  const prevDatasetRef = useRef<unknown>(dataset)
+const AUTOSAVE_DEBOUNCE_MS = 500
 
+export function AnalysisStepsProvider({ children }: { children: ReactNode }) {
+  const { dataset, datasetFingerprint } = useData()
+  const [steps, setSteps] = useState<AnalysisStep[]>([])
+  const [hydrated, setHydrated] = useState(false)
+  const [restoredAt, setRestoredAt] = useState<string | null>(null)
+  const [restoredDataset, setRestoredDataset] = useState<{ name: string; fingerprint: string } | null>(null)
+
+  // 仅用于避免把未变化的旧步骤再次写盘（首轮 hydration 后由 effect 写一次，无害）
+  const stepsRef = useRef<AnalysisStep[]>(steps)
+  stepsRef.current = steps
+
+  // ── T106：启动恢复（只恢复 steps；消息由 ChatPage 自行恢复） ─────────────────
   useEffect(() => {
-    if (prevDatasetRef.current !== dataset) {
-      prevDatasetRef.current = dataset
-      setSteps([])
+    let cancelled = false
+    void loadSession().then((snap) => {
+      if (cancelled) return
+      if (snap && Array.isArray(snap.steps) && snap.steps.length > 0) {
+        setSteps(snap.steps as AnalysisStep[])
+        setRestoredAt(snap.savedAt || null)
+        setRestoredDataset(snap.dataset ?? null)
+      } else if (snap?.dataset) {
+        // 没有 steps 但有数据集标识（例如用户刚导入数据就关闭）——保留来处信息
+        setRestoredDataset(snap.dataset)
+      }
+      setHydrated(true)
+    })
+    return () => {
+      cancelled = true
     }
-  }, [dataset])
+  }, [])
+
+  // ── T106：自动保存（防抖；steps 整体替换；dataset 标识始终随 snapshot 更新） ──
+  useEffect(() => {
+    if (!hydrated) return
+    const timer = setTimeout(() => {
+      const payload: { steps: AnalysisStep[]; dataset?: { name: string; fingerprint: string } } = {
+        steps: stepsRef.current
+      }
+      if (dataset && datasetFingerprint) {
+        payload.dataset = { name: dataset.dataset?.name ?? '', fingerprint: datasetFingerprint }
+      }
+      void patchSession(payload).catch(() => {
+        /* 自动保存失败不打断分析；主进程保证旧文件不被破坏 */
+      })
+    }, AUTOSAVE_DEBOUNCE_MS)
+    return () => clearTimeout(timer)
+  }, [hydrated, steps, dataset, datasetFingerprint])
 
   const addStep = useCallback((step: AnalysisStep): AnalysisStep => {
     setSteps((prev) => [...prev, step])
@@ -70,11 +121,26 @@ export function AnalysisStepsProvider({ children }: { children: ReactNode }) {
     setSteps((prev) => prev.filter((s) => s.id !== id))
   }, [])
 
-  const clearSteps = useCallback(() => setSteps([]), [])
+  const clearSteps = useCallback(() => {
+    setSteps([])
+    setRestoredAt(null)
+    setRestoredDataset(null)
+  }, [])
 
   const value = useMemo<AnalysisStepsValue>(
-    () => ({ steps, addStep, updateStep, appendPlot, removeStep, clearSteps }),
-    [steps, addStep, updateStep, appendPlot, removeStep, clearSteps]
+    () => ({
+      steps,
+      addStep,
+      updateStep,
+      appendPlot,
+      removeStep,
+      clearSteps,
+      datasetFingerprint,
+      hydrated,
+      restoredAt,
+      restoredDataset
+    }),
+    [steps, addStep, updateStep, appendPlot, removeStep, clearSteps, datasetFingerprint, hydrated, restoredAt, restoredDataset]
   )
 
   return <AnalysisStepsContext.Provider value={value}>{children}</AnalysisStepsContext.Provider>

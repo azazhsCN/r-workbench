@@ -20,6 +20,7 @@
  * 任何生产代码引用（见 TECH_DEBT D22）；本文件的类型是**实际被消费**的当前协议。
  */
 import type { ParsedAnalysis } from './resultParser'
+import { shortFingerprint } from './datasetFingerprint'
 
 export type StepSource = 'wizard' | 'chat'
 
@@ -45,6 +46,24 @@ export interface StepParams {
   options?: Record<string, string>
   /** 文本参数（路径列表 / SEM 结构等） */
   texts?: Record<string, string>
+}
+
+/**
+ * 一次分析执行前的统计前提校验结果快照（v0.3.8 / T101，“检查结果写入 step”）。
+ *
+ * - `methodKnown`：本次方案的方法是否被应用识别（false = 未声明可识别方法，**不是**通过）。
+ * - `checked`：是否真正调用过 `checkPreconditions` 做过校验。
+ * - `passed`：校验是否通过（`checked && issueKeys` 为空）。未知方法 / 未校验时必须为 false。
+ * - `issueKeys`：未通过时 `PreconditionIssue.key` 列表（用于卡片 / 摘要展示）；通过时缺省。
+ *
+ * ⚠️ 只有 `checked === true && passed === true` 才表示「已通过前提校验」；
+ *    `methodKnown === false` 或 `checked === false` 时一律是「未做校验」，文案不得写成已通过。
+ */
+export interface StepPrecheck {
+  methodKnown: boolean
+  checked: boolean
+  passed: boolean
+  issueKeys?: string[]
 }
 
 /** 一次分析执行的完整产物（T50） */
@@ -75,6 +94,39 @@ export interface AnalysisStep {
   /** AI 结果解读（若有） */
   interpretation?: string
   timestamp: number
+
+  /* ── v0.3.8 / T101：方案与数据身份 ──────────────────────────────────
+   * 下面五个字段都是可选的：v0.3.7 之前产生的 step（以及未接线的旧调用点）没有它们，
+   * 所有消费方必须按「缺省」处理，不能假设它们一定存在。 */
+
+  /**
+   * 本次分析所基于的数据集指纹（`computeDatasetFingerprint(dataset)`）。
+   * 缺失 = 旧 v0.3.7 step 或生成时没有数据；过期判断见 `isStepStale`。
+   * 注意：这是**分析时**的快照，不要在执行后回填当前指纹——否则过期判断永远不成立。
+   */
+  datasetFingerprint?: string
+  /** 分析时的数据集名称快照（如 `demo.csv`；仅用于展示 / 报告，不参与过期判断）。 */
+  datasetName?: string
+  /**
+   * 本次分析的方案编号（`createPlanId(method)`）。
+   * Chat：由 AI 声明的 r-plan 方案生成；向导：由用户选中的方法生成。
+   * 缺失 = 旧 v0.3.7 step / 未走方案声明。
+   */
+  planId?: string
+  /**
+   * 用户在 T111 软提示（`PreconditionIssue.overridable === true`）上显式确认风险后继续时，
+   * 被覆盖的 issue i18n key 列表（如 `['precondition.expectedFrequencyLow']`）。
+   * 未覆盖任何问题时应为 `undefined`（不是空数组），便于 UI 区分「覆盖过」与「正常通过」。
+   */
+  preconditionOverrides?: string[]
+  /** R 运行被用户取消（T105）。取消不是失败：`success` 为 false 时应配合本字段区分展示。 */
+  cancelled?: boolean
+  /**
+   * 执行前统计前提校验的结果快照（T101 / T54）。旧 v0.3.7 step 与未经校验的路径缺省；
+   * 未知方法 / 未校验时必须显式记录 `{ methodKnown: false, checked: false, passed: false }`
+   * 或 `{ methodKnown: true, checked: false, passed: false }`，不能靠缺省字段假装通过。
+   */
+  precheck?: StepPrecheck
 }
 
 /** createAnalysisStep 的入参：只有 source/method 必填，其余缺省为空 */
@@ -105,7 +157,16 @@ export function createAnalysisStep(input: AnalysisStepInput): AnalysisStep {
     diagnostics: input.diagnostics ?? [],
     keyValues: input.keyValues ?? {},
     plots: input.plots ?? [],
-    interpretation: input.interpretation
+    interpretation: input.interpretation,
+    // T101 字段原样透传：缺省保持 undefined（尤其不要给 preconditionOverrides 默认 []，
+    // 否则无法区分「覆盖过但列表为空」与「从未覆盖」）。
+    datasetFingerprint: input.datasetFingerprint,
+    datasetName: input.datasetName,
+    planId: input.planId,
+    preconditionOverrides: input.preconditionOverrides,
+    cancelled: input.cancelled,
+    // 不提供默认对象：缺省 = 旧 step / 未记录校验结果，不能默认成「已通过」
+    precheck: input.precheck
   }
 }
 
@@ -159,9 +220,34 @@ export function buildStepSummary(step: AnalysisStep, opts?: { maxKeyValues?: num
   const maxKV = opts?.maxKeyValues ?? 30
   const maxDiag = opts?.maxDiagnostics ?? 12
   const lines: string[] = []
+  // T105：被用户取消的步骤不写成「执行失败」（success 同为 false，靠 cancelled 区分）。
+  const statusText = step.cancelled ? '已取消' : step.success ? '执行成功' : '执行失败'
   lines.push(
-    `方法: ${step.method}；来源: ${step.source === 'wizard' ? '向导式分析' : 'AI 对话'}；${step.success ? '执行成功' : '执行失败'}`
+    `方法: ${step.method}；来源: ${step.source === 'wizard' ? '向导式分析' : 'AI 对话'}；${statusText}`
   )
+  // T101：有数据指纹时，在方法行之后追加一行短标识（取 fp- 之后前 8 位，见 shortFingerprint）。
+  // 旧 step 没有 fingerprint 时不输出该行，既有摘要格式保持不变。
+  if (step.datasetFingerprint) {
+    lines.push(`数据指纹: ${shortFingerprint(step.datasetFingerprint)}`)
+  }
+  // T101：前提校验结果快照。四态映射（未记录 precheck 的旧 step 不输出该行）：
+  //   methodKnown=false                  → 未做（未声明可识别方法）
+  //   methodKnown=true, checked=false    → 未做（未执行校验）
+  //   checked=true, passed=true          → 已通过
+  //   checked=true, passed=false         → 未通过: <issueKeys>
+  if (step.precheck) {
+    const p = step.precheck
+    if (!p.methodKnown) {
+      lines.push('前提校验: 未做（未声明可识别方法）')
+    } else if (!p.checked) {
+      lines.push('前提校验: 未做（未执行校验）')
+    } else if (p.passed) {
+      lines.push('前提校验: 已通过')
+    } else {
+      const keys = (p.issueKeys ?? []).filter((k) => typeof k === 'string' && k.length > 0)
+      lines.push(keys.length > 0 ? `前提校验: 未通过: ${keys.join(', ')}` : '前提校验: 未通过')
+    }
+  }
   const params = formatStepParams(step.params)
   if (params) lines.push(`参数: ${params}`)
   if (step.success) {

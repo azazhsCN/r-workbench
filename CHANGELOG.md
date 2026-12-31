@@ -2,6 +2,219 @@
 
 本项目遵循 [语义化版本](https://semver.org/lang/zh-CN/)。
 
+## [0.3.8] — 2026-12-31
+
+> **新功能：信任与安全基线** —— AI 外发可控（T100）、方案声明与数据指纹（T101）、
+> 结果完整性与诊断状态（T102）、停止 R 与高危 R 代码确认（T105）、会话恢复（T106）、
+> 前提校验软阻断出口（T111）、百分数跨尺度数字校验（T112）、统计验证与打包健壮性（T110 / T114）、
+> UI 走查脚本入库与 CI 冒烟（T113）。
+
+### 🔐 AI 外发可控：最小化发送 · 首次告知 · 发送前预览（T100）
+
+- 新增 `services/modelSharing.ts`：外发策略 `{ version, mode: 'summary_only' | 'preview',
+  previewRows: 0–5, sensitiveColumns: string[], sendRawOutput: boolean }`，默认
+  **仅汇总 / 0 行预览 / 不发送原始 R 输出**；持久化在 localStorage `rworkbench_model_sharing`，
+  可随时「恢复默认」；另含首次告知确认标记（`rworkbench_model_egress_notice_v1`）。
+- 敏感列：自动识别中英文标识列（ID / 学号 / 姓名 / 电话 / 身份证 / 邮箱 / 地址 / 病历号 /
+  受试者编号 等），并可自定义精确列名。**敏感列的列名与取值不进入数据画像、数据预览、
+  解读表格与关键数值**；涉及敏感列的已执行步骤也不进入步骤摘要（`services/modelSharingSteps.ts`，
+  保守策略：任一参数 / 关键数值键 / 表题 / 表头 / 表注 / 诊断命中即整步不外发，只报省略数量）。
+- `dataContext.ts` / `interpretService.ts` 接受策略参数：默认不再附带前 5 行原始数据，
+  改为「未发送原始行（仅发送画像与聚合统计）」说明；发送原始 R 输出默认关闭；
+  预览模式只取非敏感列、最多 N 行；I-9 诊断兜底保留。**不传 policy 的旧调用保持 v0.3.7 行为**。
+- 设置页新增「AI 可见数据」区（模式 / 预览行数 / 敏感列 / 发送原始输出 / 恢复默认 / 保存 /
+  发送内容预览）；对话页新增「🔎 本次将发送给 AI 的内容」预览面板与一行外发提示；
+  首次向 AI 发送前弹出 `ModelEgressNotice`（列出将发送什么、发给哪个服务商、去哪里改，
+  **需勾选确认**；取消则保留输入、不发送）。
+- 67 条单测（`modelSharing` 45 / `dataContext-egress` 17 / `modelSharingSteps` 5）。
+- **边界**：这是最小化发送，**不是匿名化保证**——开启预览或原始输出、或身份可从其余列反推时，
+  应用不做匿名化承诺；`sendRawOutput=true` 时原始 R 输出不做脱敏。
+
+### 🧬 方案声明 · 数据指纹 · 过期检测（T101）
+
+- 新增 `services/datasetFingerprint.ts`：`computeDatasetFingerprint(dataset)` → `fp-<16 hex>`
+  （两路 FNV；覆盖表头、列类型、行数与逐值；20 万行 × 30 列实测约 154ms）；
+  `isStepStale(step, currentFp)`、`filterContextSteps(steps, fp)`、`shortFingerprint`。
+  旧步骤（无指纹）在当前无数据时视为过期；有数据时不追溯判过期。
+- 新增 `services/chatPlan.ts`：AI 在 `r-execute` 之前输出 ```` ```r-plan ```` JSON 围栏，声明
+  `method`（注册表 id，大小写不敏感归一）/ `variables` / `groupVar` / `roles` / `options` /
+  `texts`；未知方法归一为 `unknown` 且保留 `rawMethod`，缺 method 视为无方案；
+  提示词通过 `getChatPlanInstruction(locale)` 追加到 system prompt（不进 locale 键）。
+- `AnalysisStep` 新增可选字段 `planId / datasetFingerprint / datasetName / precheck /
+  preconditionOverrides / cancelled`，步骤摘要新增「数据指纹」「前提校验」行；
+  `AnalysisStepsContext` 在**切换数据集时不再清空步骤**，改为按指纹标记过期；
+  对话页 AI 上下文只带未过期步骤。
+- 对话自动执行前先按方案做前提校验：有 issue 时**不执行、不建步骤**，在消息下展示原因、
+  替代建议与（仅软提示时）「了解风险，仍要运行」；无法识别方法的方案仍允许执行，
+  但步骤标记「未做前提校验」。向导执行同样记录方案编号、指纹与校验结果。
+- 步骤卡片显示「数据已过期」横幅（含新旧指纹摘要）；报告导出默认不勾选过期步骤，
+  需勾选「仍要包含已过期的步骤」并再次确认。`AnalysisStepsContext` 暴露 `datasetFingerprint /
+  hydrated / restoredAt / restoredDataset`。
+- 新单测 62 条（`datasetFingerprint` 21 + `chatPlan` 38 + `analysisSteps` 新增 3）。
+
+### 📋 结果完整性与诊断状态（T102）
+
+- 新增 `services/methodOutputContracts.ts`：24 个方法 / 56 项必需输出的契约；
+  `evaluateStepOutput(step)` → 完整性（`complete / incomplete / not_assessed`）+
+  诊断质量（`passed / warning / failed / not_assessed`）+ 缺失输出 / 角色 / 键与诊断发现；
+  `getStepStatusKey(assessment)` 输出 5 档状态标签；`describeMissingOutputs(a, 'zh-CN' | 'en-US')`。
+- 诊断规则与真实 R 输出对齐：Welch 不单独判 warning（只看假设检验诊断）；方差齐性 p<.05、
+  残差正态 p<.05 判 warning；KMO<.6 判 failed、.6–.7 判 warning；Bartlett p≥.05 判 failed；
+  缺关键诊断判 warning；执行失败 / 有错误 → 结果不完整；未知方法 → 未评估。
+- 步骤卡片头部新增完成状态徽标（与「执行成功/失败」分列），卡片内提示缺失项、
+  诊断未通过 / 诊断提示、未做前提校验、已确认风险继续与数据过期；
+  报告导出对话框逐项列出不完整 / 诊断未通过 / 未做校验 / 已覆盖软提示 / 选中过期步骤，
+  有缺失时导出按钮改为「仍然导出」。158 条单测（含 27 份真实 R 输出样例判定）。
+- **边界**：状态只检查契约输出是否齐全与诊断信号，不等于科学复核通过。
+
+### ⏹️ 停止 R · 高危 R 代码确认 · 进程树清理（T105）
+
+- 主进程新增 `src/main/rCodeGuard.ts`：`scanRCodeRisk(code)` 10 条规则——`shell_exec`、
+  `file_mutation`、`network_access`、`env_change`、`setwd`、`dynamic_code`、
+  `install_packages`、`unexpected_library`（包白名单 + 动态包名）、`path_outside_workspace`、
+  `indirect_call`；放行 `read.csv("data.csv")`、相对路径输出、`library(ggplot2 / tidyverse /
+  psych / car / lavaan …)` 等常见写法，注释与字符串里的函数名不误报；支持单层变量赋值传播；
+  `RISK_RULE_MESSAGE` 中文兜底。
+- `r:execute` 接受第 3 参 `{ runId?, guard?, allowRisky? }`，`r:plot` 接受 `{ runId? }`，
+  新增 `r:cancel(runId)`；旧 2 参调用完全兼容。命中风险时默认**不执行 R**（不建临时目录），
+  返回 `{ blocked: true, riskHits }`；`allowRisky: true` 时执行并回传 `riskHits`。
+- 真实取消：实测 Windows `Rscript.exe` 为链式 3 进程，Node 的 AbortSignal / child.kill
+  只能杀 launcher；改为 `taskkill /pid <pid> /T /F` 杀整棵进程树（POSIX 为 SIGTERM→SIGKILL），
+  `r:execute` / `r:plot` 返回 `cancelled: true`；`--vanilla` 仅加在 execute / plot。
+- 对话页：自动执行传入 `guard: true`；命中时展示风险规则与命中片段，可「允许本次运行」
+  或取消；执行中可点「停止 R」，取消的步骤记 `cancelled` 并显示「已取消」，不触发 AI 解读。
+  向导页与绘图（`PlotViewer`）同样支持停止；绘图取消返回 `cancelled: true` 并以提示色展示。
+- 取消态渲染修正（ui-smoke 在真实 UI 发现）：`AnalysisStepCard` 不再把取消时 `errors: ['已取消']`
+  的占位信息渲染成红色「错误」区，也不当作原始输出展示；只保留橙色「已取消」徽标与摘要行。
+  新增静态 UI 契约测试 3 条（`analysisStepCardUi.test.ts`）。
+- 114 条规则单测；另有未入库的真实 handler 探针 59 项（取消 218–262ms 返回、R 进程与临时目录清零、
+  guard blocked 未执行、同 runId 覆盖、60s 超时等）。
+- **边界**：护栏为 best-effort 静态扫描，不是沙箱；多跳变量、封装/包内调用、间接求值可能绕过。
+  未做应用退出时的取消 hook；`maxBuffer` 超限仍沿旧行为。
+
+### 💾 会话恢复：重启续看消息与步骤（T106）
+
+- 主进程新增 `src/main/sessionStore.ts` + `src/shared/session.ts`：`<userData>/session-v1.json`；
+  读-改-写串行队列、临时文件 + rename 原子写、顶层浅合并（`messages / steps / dataset /
+  modelSharingPolicy / currentPage / wizardStepId` 及未知字段整体替换）、单文件上限 100MB；
+  损坏 / 超限文件备份为 `session-v1.corrupt-*` / `session-v1.oversize-*` 后返回 `null`；
+  递归剔除 `apiKey / secret / password / accessToken / authorization / privateKey` 等键
+  （`sensitiveColumns`、`token` 不误伤）；`load` 只读不改写旧文件。
+- 新 IPC `session:load / session:patch / session:clear`；preload 暴露 `window.api.session`；
+  renderer `services/sessionStore.ts` 封装（永不抛）。
+- 恢复：对话消息（剥离执行中 / 解读中瞬态）、分析步骤、上次所在页面、向导结果页
+  （经 `wizardStepId` 找回步骤）；500ms 防抖自动保存，恢复完成前不写盘避免覆盖旧快照；
+  数据文件本身不保存，未重新载入前旧步骤按指纹显示过期。
+- 对话页新增恢复横幅与「清空会话」（二次确认；同步清空步骤、重置向导页并通知各页）；
+  「AI 可见数据」策略仍以 localStorage 为准，快照中只记录当前值。
+- 38 条存储单测（roundtrip、并发串行、非法 patch 不破坏旧文件、超大 / 损坏备份、脱敏、清空）。
+- **边界**：不保存数据集；清空后自动保存可能重建一个空快照文件（内容为空）；
+  自动保存不含恢复前瞬态；不保存 API Key。
+
+### ✅ 前提校验软阻断出口（T111）
+
+- `preconditions.ts`：`PreconditionIssue` 新增 `overridable?: boolean`；仅
+  `expectedFrequencyLow`（卡方低期望频数，全部）与 `logisticSmallClass`（Logistic 小样本类别，全部）
+  标记可覆盖；新增 `canOverrideIssues(issues)`（非空且全部可覆盖）；`checkPreconditions` 拦截语义不变。
+- 向导：面板区分「执行前检查」（硬阻断）与「以下提示可在确认风险后继续」（软提示）：
+  列出继续运行的风险与替代建议，提供「了解风险，仍要运行」与「返回修改」；
+  确认后步骤记录 `precheck.passed=false`、`preconditionOverrides` 与 `issueKeys`。
+  对话路径（方案驱动）同样支持软覆盖。
+- 硬阻断（样本量、分组数、常量列、角色重复/类型错误、因子分析样本门槛等）**永不**给出继续按钮。
+- 218 条单测（206 → 218）。
+
+### 🔢 数字校验：百分数跨尺度容差（T112）
+
+- 仅对带 `%` / `％` 的 token，且事实值 `|fact| ≤ 1` 时，额外允许 `fact × 100` 走同一套
+  舍入 / 有效数字 / 科学计数规则（单向）；非百分比 token 与 `|fact| > 1` 的换算不变，
+  百分点比较保持原样，事实集与返回结构不变。
+- 行为变化：EFA 真实输出「78.0%」对应共同度 0.7803 现在通过（旧版因截断被标未匹配）；
+  测试由 116 增至 126 条（原「比例与百分数不互换」取舍改为 0–1 比例 ↔ 百分比单向互通）。
+- **边界**：整数百分比（≤99）仍按小整数跳过；跨尺度只看值域不看语义；
+  如把 0.74 写成 74.0% 会通过，而写成 74%（整数）不核对。
+
+### 🧪 统计验证健壮性（T110）
+
+- `run_validation.R` 顶部 locale 自适应：仅在 `C / POSIX` 时尝试
+  `C.UTF-8 → en_US.UTF-8 → en_US.utf8 → 系统默认`，仍非 UTF-8 时在生成断言前以 exit 2 退出；
+  不改写调用者的其他 locale。实测 Windows C locale 自适应到 `en_US.UTF-8`，1215 PASS。
+- `prove_failure_ability.R`：备份 + 无条件恢复（`on.exit` / 异常 / 中断）、保留退出码语义
+  （0 通过 / 1 未被捕获 / 2 harness 出错 / 130 中断）；实测 14 项注入全部变红
+  （PASS 1153 / FAIL 62），运行前后 `VALIDATION_RESULTS.md` SHA-256 一致、无 `_failure_demo.R` /
+  `_hooked_demo` 残留。
+- CI（`stat-validation.yml`）在 R 验证**之前**断言提交版 `VALIDATION_RESULTS.md` 为干净基线：
+  `fixtures 目录：generated`、无 `_hooked_demo`、汇总 PASS 1215/1215、无 FAIL 明细、
+  PASS 明细行数 = 1215；工作流自身改动也触发。
+
+### 📦 打包排除开发文件（T114）
+
+- `electron-builder.json5` 的 `files` 排除 `scripts/**`、`docs/**`、`config/**`、`.github/**`、
+  `CHANGELOG.md`、`*.bat`、`.npmrc`；保留 `out/`、生产 `node_modules/`、`package.json`、
+  `LICENSE`、`README*.md`；`rScripts` / `officecli` / 图标仍走 `extraResources`。
+- 实测（2026-12-31 重打包）：`app.asar` **40,172,025 → 25,887,757 字节**（-14.3 MB，-35.6%）；
+  `asar list` 顶层仅剩 `LICENSE / node_modules / out / package.json / README.md / README.en.md`，
+  无 `scripts/`、`docs/`、`config/`、`.github/`、`CHANGELOG.md`、`*.bat`、`.npmrc`；
+  `npm run verify:packaged` 全 PASS（asar 内主进程可启动、25 个 IPC handler、shipped officecli 1.0.169、
+  sav 导入、真实 R 检测、r:plot 1800×1200 非空白、API Key 存取）；
+  打包版启动冒烟通过（页面加载、设置页「AI 可见数据」、欢迎页版本 v0.3.8）。
+  Windows 绿色版 zip：`130,027,740` 字节（v0.3.7 为 `134,069,145`，-4.0 MB）。
+
+### 🧭 UI 走查脚本入库 + CI 最小冒烟（T113）
+
+- 新增 `scripts/shots/lib/harness.mjs`（CDP 客户端 / Runner / 场景 helper：自动选空闲端口、
+  每个脚本独立临时 `--user-data-dir` 并自动清理、页面内 `window.fetch` AI mock、临时 user-data-dir
+  优雅关闭以让 Chromium 落盘 localStorage、失败截图 + Electron 日志 + 非 0 退出）。
+- 新增 5 个走查脚本（真实 Electron + 真实 R；AI 全走 mock，不联网、不写真 Key）：
+  `verify-workbench.mjs`（主流程 + T111 软/硬阻断）、`verify-ai-mock.mjs`（T100/T101 + 预览与请求同源）、
+  `verify-r-guard-cancel.mjs`（T105 护栏 + 取消/停止 R + 进程数）、`verify-restore.mjs`
+  （T106 同 user-data-dir 二次启动：消息/步骤/向导结果/过期/重载/清空）、`verify-en.mjs`（英文新标签）。
+- 本机实测（Windows 11 / R 4.6.0 / 最新 out）**5 个脚本共 403 项断言全 PASS**：
+  workbench 110 / ai-mock 144 / r-guard-cancel 60 / restore 59 / en 30；合计约 69s。
+- 失败能力：`RWB_SABOTAGE=step-card|status-badge|report-button` 在运行时改坏 DOM，
+  `verify-workbench` 均以 exit 1 结束（3 种情况实测，日志在临时目录）。
+- CI（`ci.yml`）新增独立 job **`ui-smoke`**（Ubuntu + `xvfb-run` + `setup-r@v2` + Electron 33）：
+  只跑稳定子集 `verify-workbench` + `verify-ai-mock`（`--scale 2`），失败非 0；截图/Electron 日志
+  `if: always()` 上传 artifact（保留 7 天）。`gates` matrix 与 `npm test` 不受影响；
+  其余 3 个脚本（进程取消 / 双启动恢复 / 英文）保持本地手动，README 有说明。
+- `scripts/shots/README.md`：本地跑法、参数、覆盖矩阵、CI 范围、排错、失败能力自检、未覆盖项。
+- 走查发现并已修复（见下方「修复」）：描述性缺失列、取消态红色错误区。另记录既有英文向导配置页
+  部分区块标题仍为中文（TECH_DEBT D33，不在本版范围）。
+- **边界**：CI 首跑在 GitHub 验证（本地无法执行 Actions）；真实 AI / officecli 原生保存框 /
+  完整 v0.3.7 59 项历史走查 / macOS / 60s R 超时 / 向导与 PlotViewer 的停止按钮不在自动走查内。
+
+### 🐛 修复：描述性统计「缺失」列恒为「—」
+
+- `resultParser.parseDescriptive` 之前只收 `__INFO__|` 开头的行，而 R 生成器实际输出
+  `__INFO__:<变量>|缺失=N|总计=M`，导致描述性统计三线表的「缺失」列永远取不到值、恒为「—」
+  （v0.3.7 既有缺陷；旧单测 fixture 也是冒号形式，但没断言该列）。现在两种形态都解析，
+  0 缺失显示 0、有缺失显示实际个数；新增回归测试（`parser-fields.test.ts`）。
+
+### 质量
+
+| 检查项 | v0.3.7 | v0.3.8 |
+|---|---|---|
+| typecheck:node / web | 0 / 0 错误 | 0 / 0 错误 |
+| lint | 0 error / 0 warning | 0 error / 0 warning |
+| 单元测试 | 994（29 文件） | **1465**（38 文件；+471：T100 67 / T101 62 / T102 158 / T105 117 / T106 38 / T111 12 / T112 10 / 描述性缺失列回归 1 / 其余既有用例调整与 dataContext 相关 6） |
+| 统计验证 | 1215 断言 | 1215 断言（无统计生成器改动；locale 自适应 + 提交版基线断言） |
+| 失败能力 | 14 处注入 | 14 处注入全部变红；恢复后结果文件逐字节一致 |
+| 真实 UI 走查（CDP） | 3 个脚本 59 项 | **5 个脚本 403 项全 PASS**（workbench 110 / ai-mock 144 / r-guard-cancel 60 / restore 59 / en 30）；CI `ui-smoke` 跑前 2 个 |
+
+### 已知局限 / 未做
+
+- 外发控制是**最小化发送**而非匿名化；`sendRawOutput=true` 不脱敏；敏感列靠列名识别 + 手动配置，
+  不能识别内容里的身份信息或从其余列反推身份。
+- 数据指纹只判断「数据是否变化」，不判断方法是否仍适用；切换数据集后旧步骤保留但标为过期；
+  重新载入完全相同的表格数据后过期自动解除。
+- R 代码护栏为 best-effort 静态扫描而非沙箱（多跳/封装/包内调用可绕过）；向导生成器代码不扫描；
+  取消后进程被强制结束，已写出的临时文件可能残留（每次运行使用独立临时目录并在结束时清理）。
+- 会话恢复不保存数据集与 API 配置；清空会话后可能重建空快照；不保存恢复前的瞬态执行状态。
+- 软阻断仅覆盖卡方低期望频数与 Logistic 小样本类别两类；其余前提问题仍是硬阻断。
+- 数字校验的百分数换算只在百分比 token 且 `|fact| ≤ 1` 时单向生效，整数百分比仍跳过。
+- 对话中 AI 未声明方案或声明未知方法时仍允许执行，但步骤标为「未做前提校验」；
+  方案声明依赖模型遵循提示词，不是强约束。
+- 质量检查 / 数字校验 / 结果状态都不等于科学复核；报告导出仍不自动点穿原生保存对话框。
+
 ## [0.3.7] — 2026-12-20
 
 > **新功能：Agent 化** —— 工具卡片（T50/T51）、增量分析（T52）、多分析报告实体（T53）、

@@ -13,7 +13,24 @@
     "!electron.vite.config.*",
     "!{.eslintignore,.eslintrc.*,.prettierignore,.prettierrc.*,tsconfig.json,tsconfig.*.json,eslint.config.*}",
     "!**/node_modules/*/{CHANGELOG.md,README.md,README,readme.md,readme}",
-    "!**/node_modules/.cache/**"
+    "!**/node_modules/.cache/**",
+    // ── v0.3.8 / T114：开发文件不进 app.asar（第三方审查 §3.3）──────────────
+    // 实测 v0.3.7 的 app.asar（40.17MB）含：scripts/ 11.09MiB（主要是
+    // scripts/validate/generated 的验证 fixtures）、docs/ 2.54MiB（含截图）、
+    // config/ 0.01MiB、CHANGELOG.md 0.09MiB、*.bat、.npmrc 等。
+    // 这些只在开发/CI/测试里使用，运行时不读取：
+    //   - grep src/（排除注释与 __tests__）：无 scripts/docs/config 的运行时引用；
+    //   - rScripts / officecli / icon 走 extraResources（不进 asar），不受这里影响；
+    //   - out/、node_modules/（生产依赖）、package.json、resources/ 均保留。
+    // 保留：LICENSE（许可合规）、README.md / README.en.md（用户文档，很小）。
+    // 排除：开发脚本/目录、CHANGELOG（发布历史）、*.bat（开发脚本）、.npmrc（npm 镜像配置）。
+    "!scripts/**",
+    "!docs/**",
+    "!config/**",
+    "!.github/**",
+    "!CHANGELOG.md",
+    "!*.bat",
+    "!.npmrc"
   ],
   "extraResources": [
     {

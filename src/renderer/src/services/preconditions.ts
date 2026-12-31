@@ -3,9 +3,21 @@
  *
  * ── 定位 ──
  * 向导在真正生成 R 代码之前调用 `checkPreconditions(input)`：
- * 返回空数组 = 通过；非空 = **全部阻断**（向导非空就不跑）。
+ * 返回空数组 = 通过；非空 = 本次选择存在前提问题，**是否放行由调用方决定**。
  * 本模块不 import i18n、不访问 store、不执行 R：只返回 i18n key 与插值参数，
- * 由调用方翻译并展示（key 与中英文案见 `_notes_t54.md`）。
+ * 由调用方翻译并展示（key 与中英文案见 `_notes_t54.md`、`_notes_v038_t111_t112.md`）。
+ *
+ * ── 软 / 硬分级（v0.3.8 / T111）──
+ * `PreconditionIssue.overridable` 区分两类问题；**返回语义不变**（有 issue 仍返回非空数组，
+ * 不直接执行；是否给「了解风险，仍要运行」出口由接入层按 `canOverrideIssues()` 决定）：
+ *   - `overridable: true`（软提示 / 可覆盖）：对应规则下**生成器会继续执行、只输出统计警告**
+ *     的情形。仅两条规则：`expectedFrequencyLow`（卡方期望频数过低，含 2×2 随附 FISHER
+ *     的情形）与 `logisticSmallClass`（Logistic 最小类别 <5）。全部 issue 都为 true 时，
+ *     接入层可在用户显式确认风险后放行，并把被覆盖的 key 记入 `step.preconditionOverrides`。
+ *   - 未设置 / false（硬阻断）：生成器会 stop，或继续只会产出无意义 / 误导性结果；
+ *     只要有一条即不得提供「仍要运行」（`canOverrideIssues()` 返回 false）。
+ * 混合 hard + soft 时按硬阻断处理。只有以上两条规则会带 `overridable: true`；
+ * 新增可覆盖规则必须同时核对生成器确实只 WARN 后继续，并同步测试与文档。
  *
  * ── 口径（重要，改规则前先读）──
  * 1. **缺失值 / 数值判定复用 dataService 的单一真相**：`isMissingValue()` 与
@@ -74,6 +86,19 @@ export interface PreconditionIssue {
   /** 可选：替代建议 i18n key */
   suggestionKey?: string
   suggestionParams?: Record<string, string | number>
+  /**
+   * 是否属于「用户显式确认风险后仍可继续」的软提示（v0.3.8 / T111）。
+   *
+   * - `true`：仅 `expectedFrequencyLow`（任意列联表的低期望频数，含 2×2 随附 FISHER 的情形）
+   *   与 `logisticSmallClass`（Logistic 最小类别 <5）——生成器在这两种情况下会继续执行、
+   *   只输出统计警告。
+   * - 省略（等价于 `false`）：硬阻断（生成器会 stop，或结果不可靠 / 无意义），
+   *   不得提供「仍要运行」。
+   *
+   * 本字段**不改变** `checkPreconditions` 的返回语义：有 issue 仍返回非空数组；
+   * 是否放行由调用方用 `canOverrideIssues()` 决定。
+   */
+  overridable?: boolean
 }
 
 type Row = Record<string, unknown>
@@ -110,7 +135,7 @@ const MIN_MODERATED_MEDIATION_N = 50
 /** 层次回归 / Logistic 生成器硬下限：n ≥ 10 */
 const MIN_HIERARCHICAL_N = 10
 const MIN_LOGISTIC_N = 10
-/** Logistic 每个因变量类别的最少观测数（生成器只 WARN；本模块按阻断处理，见下） */
+/** Logistic 每个因变量类别的最少观测数（生成器只 WARN 后继续；本模块标为可覆盖软提示，见下） */
 const MIN_LOGISTIC_CLASS_N = 5
 /** 回归（含 Logistic / 层次回归）留残差自由度：n ≥ k + 2（参数 k 个斜率 + 截距） */
 const REGRESSION_DF_OVERHEAD = 2
@@ -178,7 +203,8 @@ function makeIssue(
   key: string,
   params?: Params,
   suggestionKey?: string,
-  suggestionParams?: Params
+  suggestionParams?: Params,
+  overridable?: boolean
 ): PreconditionIssue {
   const out: PreconditionIssue = { key }
   if (params) out.params = params
@@ -186,6 +212,8 @@ function makeIssue(
     out.suggestionKey = suggestionKey
     if (suggestionParams) out.suggestionParams = suggestionParams
   }
+  // 只有软提示才写字段；硬阻断保持省略，不改变既有 issue 形状（overridable !== true 即硬阻断）
+  if (overridable === true) out.overridable = true
   return out
 }
 
@@ -602,7 +630,9 @@ function checkChisquare(
   // 卡方近似的两条 Cochran 条件：
   //   a) 期望频数 <5 的单元格 **严格超过** 20%（恰好 20% 不拦，用整数比较避免浮点误差）；
   //   b) 不允许任何单元格期望频数 <1（即使占比 ≤20%，近似也不可靠）。
-  // 生成器自己只在事后输出 WARN_EXPECTED，且照算 p 值——这里在执行前拦截。
+  // 生成器自己只在事后输出 WARN_EXPECTED，且照算 p 值（不会 stop）——因此本规则标为
+  // **可覆盖软提示**（overridable: true）：默认不确认时仍按 issue 拦截；用户显式确认风险后
+  // 接入层可放行，结果里会看到卡方近似（2×2 时还会随附 FISHER 行）。
   const tooManyLowCells = lowCells * 5 > totalCells
   const hasTinyCell = minExpected < 1
   if (!tooManyLowCells && !hasTinyCell) return []
@@ -612,8 +642,7 @@ function checkChisquare(
   // 才会附带 `fisher.test(tbl)` 并输出 FISHER 行；更大的列联表不会自动做精确检验。
   // 因此只有 2×2 才建议 Fisher；其余建议合并类别/增大样本（不能建议一个本应用
   // 没有的能力，例如「改用 Fisher 精确检验」按钮——2×2 的 Fisher 结果也是随卡方
-  // 生成器一起产出的，本 issue 在向导里仍是阻断项，接入方若允许确认后继续，
-  // 用户才能在结果里看到 FISHER 行）。
+  // 生成器一起产出的，用户确认风险并继续后才能在结果里看到 FISHER 行）。
   return [
     makeIssue(
       'precondition.expectedFrequencyLow',
@@ -628,7 +657,9 @@ function checkChisquare(
       },
       is2x2
         ? 'precondition.expectedFrequencyLow.fisherSuggestion'
-        : 'precondition.expectedFrequencyLow.mergeSuggestion'
+        : 'precondition.expectedFrequencyLow.mergeSuggestion',
+      undefined,
+      true
     )
   ]
 }
@@ -681,10 +712,11 @@ function checkLogistic(rows: Row[], depVars: string[]): PreconditionIssue[] {
       )
     }
   }
-  // 最小类别 <5：生成器只输出 LOGIT_WARN 后继续。本模块按 T54「issue 即阻断」
-  // 的约定把它作为**阻断项**（没有 severity 字段，返回即拦截）：极小类别下 OR
-  // 的标准误很大、CI 极宽，继续给出系数表容易被当作稳定结论；先让用户合并
-  // 类别或补样本。每个不足 5 的类别各报一条。
+  // 最小类别 <5：生成器只输出 LOGIT_WARN 后继续（不会 stop）。因此本规则标为
+  // **可覆盖软提示**（overridable: true）：极小类别下 OR 的标准误很大、CI 极宽，
+  // 继续给出系数表容易被当作稳定结论；默认仍按 issue 拦截，先建议用户合并类别或
+  // 补样本；若用户显式确认风险并继续，接入层可放行。每个不足 5 的类别各报一条
+  // （全部带 overridable: true）。
   for (const [level, count] of levelCounts) {
     if (count < MIN_LOGISTIC_CLASS_N) {
       issues.push(
@@ -692,7 +724,8 @@ function checkLogistic(rows: Row[], depVars: string[]): PreconditionIssue[] {
           'precondition.logisticSmallClass',
           { var: dv, level, n: count, min: MIN_LOGISTIC_CLASS_N },
           'precondition.logisticSmallClass.suggestion',
-          { level, n: count, min: MIN_LOGISTIC_CLASS_N }
+          { level, n: count, min: MIN_LOGISTIC_CLASS_N },
+          true
         )
       )
     }
@@ -893,10 +926,29 @@ function checkRoleMethod(
  * ══════════════════════════════════════════════════════════════════════ */
 
 /**
+ * 这批 issue 是否可由用户显式确认风险后整体放行（v0.3.8 / T111）。
+ *
+ * - 仅当 `issues` **非空**且**每一条**都 `overridable === true` 时返回 `true`；
+ * - 空数组返回 `false`（没有需要确认的提示 → 正常直接执行，不需要 override 出口）；
+ * - 只要有一条硬阻断（`overridable !== true`）即返回 `false`（混合 hard + soft 仍硬阻断）。
+ *
+ * 本函数只做判定，不改变 `checkPreconditions()` 的返回；接入层可用它决定是否显示
+ * 「了解风险，仍要运行」。用户确认后建议把每条被覆盖 issue 的 `key` **逐条**写入
+ * `step.preconditionOverrides`（保留重复 key：同一规则报多条时，数组长度 = 被忽略的提示
+ * 条数 N），并在结果卡片 / 报告中明确标注「已忽略 N 条前提提示（用户确认）」，
+ * 不要伪装成前提通过。
+ */
+export function canOverrideIssues(issues: readonly PreconditionIssue[]): boolean {
+  return issues.length > 0 && issues.every((issue) => issue.overridable === true)
+}
+
+/**
  * 执行前统计前提校验。
  *
- * @returns 空数组 = 通过；非空 = **阻断**（每条都是必须解决的问题）。
- *          未知 methodId 返回 []（不做假设、不误拦）。
+ * @returns 空数组 = 通过；非空 = 存在问题（**不直接视为可执行**，是否拦截由调用方决定）。
+ *          每条 issue 的 `overridable` 标明软 / 硬：仅当非空且全部 `overridable === true`
+ *          时，接入层才可在用户显式确认风险后继续（见 `canOverrideIssues()`）；其余情况
+ *          必须拦截。未知 methodId 返回 []（不做假设、不误拦）。
  */
 export function checkPreconditions(input: PreconditionInput): PreconditionIssue[] {
   const method = METHODS.find((m) => m.id === input.methodId)

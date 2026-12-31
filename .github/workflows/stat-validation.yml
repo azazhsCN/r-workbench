@@ -15,12 +15,15 @@ on:
       # 生成器依赖 utils.ts 的 rEscape，改动同样需要重跑验证
       - 'src/renderer/src/services/utils.ts'
       - 'scripts/validate/**'
+      # 工作流自身（含 T110 的提交版基线断言）改动也触发
+      - '.github/workflows/stat-validation.yml'
   pull_request:
     paths:
       - 'src/renderer/src/services/rService.ts'
       - 'src/renderer/src/services/resultParser.ts'
       - 'src/renderer/src/services/utils.ts'
       - 'scripts/validate/**'
+      - '.github/workflows/stat-validation.yml'
   workflow_dispatch: {}   # 允许手动触发
 
 jobs:
@@ -29,6 +32,49 @@ jobs:
     steps:
       - name: 检出代码
         uses: actions/checkout@v4
+
+      # ── T110 / 第三方审查 §3.3：提交版 VALIDATION_RESULTS.md 必须是干净基线 ──
+      # 必须放在 R 验证**之前**：run_validation.R 会就地重写这个文件，之后看到的是
+      # 本轮新生成的结果，而不是提交版。失败能力注入实验（prove_failure_ability.R）
+      # 若被硬杀（SIGKILL / 取消 job），可能留下带 FAIL 或 _hooked_demo 的产物；
+      # 本地用「备份 + 无条件恢复」兜底，这里用提交版断言再兜一层。
+      # 若你重新生成了这个文件，请把新的干净结果一并提交。
+      - name: 断言提交版 VALIDATION_RESULTS.md 为干净基线（T110）
+        run: |
+          set -euo pipefail
+          f=scripts/validate/VALIDATION_RESULTS.md
+          expected_total=1215   # 当前真实基线；方法/断言数变化时与结果文件一起更新
+          fail() { echo "::error::$*"; exit 1; }
+          [ -f "$f" ] || fail "缺少提交版 $f"
+
+          # 统一去掉 CR（工作区可能是 CRLF），后续按行精确匹配
+          tmp=$(mktemp)
+          trap 'rm -f "$tmp"' EXIT
+          tr -d '\r' < "$f" > "$tmp"
+
+          # 1) fixtures 目录必须是 generated，且不得残留注入实验的 _hooked_demo
+          grep -Fxq 'fixtures 目录：generated' "$tmp" || fail "fixtures 目录不是 generated（可能是注入实验遗留产物）"
+          if grep -Fq '_hooked_demo' "$tmp"; then fail "文件引用 _hooked_demo：疑似失败能力注入实验遗留产物"; fi
+
+          # 2) 汇总行必须是 PASS N / N，且 N == 当前基线（防止验证范围被悄悄缩小）
+          summary=$(grep -E '^\*\*汇总：PASS [0-9]+ / [0-9]+\*\*$' "$tmp" || true)
+          [ -n "$summary" ] || fail "缺少 '**汇总：PASS N / N**' 行"
+          pass=$(printf '%s\n' "$summary" | sed -E 's|.*PASS ([0-9]+) / ([0-9]+).*|\1|')
+          total=$(printf '%s\n' "$summary" | sed -E 's|.*PASS ([0-9]+) / ([0-9]+).*|\2|')
+          [ "$pass" = "$total" ] || fail "汇总不是全 PASS：$summary"
+          [ "$total" = "$expected_total" ] || fail "断言总数 $total != 当前基线 $expected_total（验证范围被缩小？或需同步更新本步骤）"
+
+          # 3) 断言总数行必须是 FAIL 0；不得有 FAIL 明细行或非零 FAIL 计数
+          #    （说明：文件里唯一允许出现的 "FAIL" 是 `PASS N / FAIL 0` 这一计数口径）
+          grep -Fxq "断言总数：**${expected_total}**（PASS ${expected_total} / FAIL 0）" "$tmp" || fail "断言总数行不是 ${expected_total} / FAIL 0"
+          if grep -Eq '\| FAIL \|$' "$tmp"; then fail "存在 FAIL 断言行"; fi
+          if grep -Eq 'FAIL [1-9]' "$tmp"; then fail "存在非零 FAIL 计数"; fi
+
+          # 4) PASS 明细行数必须等于断言总数（防止汇总行与明细脱节 / 文件被截断）
+          pass_rows=$(grep -cE '^\| .* \| PASS \|$' "$tmp" || true)
+          [ "$pass_rows" = "$expected_total" ] || fail "PASS 明细行数 $pass_rows != 断言总数 $expected_total"
+
+          echo "OK: 提交版 VALIDATION_RESULTS.md 是干净基线（PASS ${total} / ${total}，fixtures 目录：generated，明细 ${pass_rows} 行）"
 
       - name: 安装 Node.js
         uses: actions/setup-node@v4

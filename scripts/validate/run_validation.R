@@ -20,6 +20,12 @@
 #      "arguments not used by format"（sprintf 参数与格式符不匹配 → 字段被静默丢弃）。
 #   D. 同时报告「方法覆盖数」与「断言数」，不再用 33/33 冒充 33 个方法。
 #
+# locale（v0.3.8 / T110）：
+#   仅当 LC_CTYPE 是 C/POSIX（不含 C.UTF-8 这类已是 UTF-8 的 locale）时，自动尝试
+#   C.UTF-8 → en_US.UTF-8 → en_US.utf8 → 系统默认（Windows）切到 UTF-8；
+#   正常 UTF-8 / 其它非 C locale 不改写。最终仍非 UTF-8 时打印可操作提示并
+#   quit(status = 2)，**不**运行断言（避免在 C locale 下跑出 12 条假 FAIL）。
+#
 # 用法（在项目根目录）：
 #   Rscript scripts/validate/run_validation.R
 #   Rscript scripts/validate/run_validation.R --generated <dir> --no-regenerate
@@ -44,6 +50,55 @@ GEN_DIR <- arg_value("--generated", file.path(SCRIPT_DIR, "generated"))
 GEN_DIR <- normalizePath(GEN_DIR, mustWork = FALSE)
 NO_REGEN <- "--no-regenerate" %in% args
 REQUIRE_PSYCH <- identical(Sys.getenv("RWB_REQUIRE_PSYCH"), "1")
+
+## ---- 0b. locale 自适应（T110 / 第三方审查 §3.2）----------------------------
+# 背景：Linux 的 LC_CTYPE=C/POSIX 下，read.csv() 读中文列名会报
+#   "invalid input found on input connection" → 12 条断言假 FAIL
+#   （第三方报告实测 1179 PASS / 12 FAIL）；UTF-8 locale 下 1215 全 PASS。
+# 策略：
+#   * 仅当 LC_CTYPE 明确是 C/POSIX（不含 C.UTF-8 —— 它已经是 UTF-8）时尝试切换；
+#   * 候选顺序：C.UTF-8 → en_US.UTF-8 → en_US.utf8 → ""（Windows 回系统默认，
+#     本机实测恢复 Chinese (Simplified)_China.utf8）；
+#   * 已是 UTF-8 或其它非 C locale 一律不改写调用者环境（只动 LC_CTYPE）；
+#   * 最终仍不是 UTF-8 → 打印可操作提示并 quit(status = 2)，不继续跑出假 FAIL。
+is_c_locale <- function(x) {
+  x <- trimws(x)
+  is.na(x) || !nzchar(x) || x %in% c("C", "POSIX", "C.ANSI_X3.4-1968")
+}
+is_utf8_locale <- function(x) {
+  !is.na(x) && nzchar(x) && grepl("utf-?8", x, ignore.case = TRUE)
+}
+locale_try <- function(candidate) {
+  suppressWarnings(Sys.setlocale("LC_CTYPE", candidate))
+  Sys.getlocale("LC_CTYPE")
+}
+lc_initial <- Sys.getlocale("LC_CTYPE")
+if (is_c_locale(lc_initial)) {
+  for (cand in c("C.UTF-8", "en_US.UTF-8", "en_US.utf8", "")) {
+    lc_new <- tryCatch(locale_try(cand), error = function(e) "")
+    if (is_utf8_locale(lc_new)) {
+      cat(sprintf(">> locale 自适应：LC_CTYPE 从 %s 切到 %s（UTF-8）\n", lc_initial, lc_new))
+      break
+    }
+  }
+}
+lc_now <- Sys.getlocale("LC_CTYPE")
+if (!is_utf8_locale(lc_now)) {
+  cat("\n")
+  cat("!! 当前 LC_CTYPE 不是 UTF-8：", lc_now, "\n", sep = "")
+  if (is_c_locale(lc_initial)) {
+    cat("   已尝试 C.UTF-8 → en_US.UTF-8 → en_US.utf8 → 系统默认，均未得到 UTF-8 locale。\n")
+  } else {
+    cat("   当前 locale 不是 C/POSIX，脚本不改写调用者环境；请显式切换到 UTF-8 locale。\n")
+  }
+  cat("   非 UTF-8 locale 下读取中文 fixtures 会报 invalid input，产生假 FAIL；已停止，未运行任何断言。\n")
+  cat("   请显式指定 UTF-8 locale 后重跑，例如：\n")
+  cat("     LC_ALL=C.UTF-8 npm run validate:stat          # Linux（glibc 自带 C.UTF-8）\n")
+  cat("     LANG=en_US.UTF-8 npm run validate:stat         # 已生成 en_US.UTF-8 的 Linux/macOS\n")
+  cat("     Rscript scripts/validate/run_validation.R      # 并确认 Sys.getlocale(\"LC_CTYPE\") 含 UTF-8\n")
+  cat("   Windows 下可先执行 Sys.setlocale(\"LC_CTYPE\", \"\") 恢复系统默认（本机为 Chinese (Simplified)_China.utf8）。\n")
+  quit(status = 2)
+}
 
 TOL <- 1e-3          # 数值相对容差（生成器输出 4 位小数 → 5e-5 已足够；留 20 倍余量）
 TOL_LOOSE <- 1e-2    # 3 位小数 / 平滑近似量的容差

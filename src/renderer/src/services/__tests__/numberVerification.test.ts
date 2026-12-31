@@ -4,6 +4,8 @@
  * 目标：AI 解读里**正确引用**的统计量不被误报；**写错/截断/编造**的数字必须被标出；
  * 小整数、年份、常见阈值不触发误报；舍入、百分比、科学计数、负号、千分位、
  * p 展示串（p < .001 / p = .026）都有正反用例。
+ * v0.3.8 / T112：带 %/％ 的 token 额外接受 |fact| ≤ 1 的 0–1 事实 ×100（单向，
+ * 如 0.7400 → 74.0% 通过）；整数百分比仍跳过、反向不换算、相对容差仍只给科学计数法。
  *
  * 样本策略：
  *   - 主路径用**真实 parseROutput 输出**（字段契约与 parser-fields.test.ts /
@@ -458,19 +460,27 @@ describe('篡改统计量：每个被改动的数字都被标出', () => {
     expect(bad.mismatches[0].index).toBe('各类别占比均为 33.5%。'.indexOf('33.5%'))
   })
 
-  it('百分比篡改：EFA 累计方差解释率 78.09% → 87.09%（或被截成 78.0%）被标出', () => {
+  it('百分比篡改：EFA 累计方差解释率 78.09% → 87.09% 或写错成 78.2% 被标出；78.0% 因 0–1 事实 0.7803 跨尺度匹配而通过', () => {
     const efa = parseROutput(EFA_OUTPUT)
     const bad1 = verifyInterpretationNumbers('累计方差解释率为 87.09%。', efa)
     expect(bad1.ok).toBe(false)
+    expect(bad1.checked).toBe(1)
     expect(badTokens(bad1)).toEqual(['87.09%'])
 
-    // 78.0%：按 78.09 保留 1 位小数应是 78.1，78.0 属截断 → 被标出
-    const bad2 = verifyInterpretationNumbers('累计方差解释率为 78.0%。', efa)
+    // 78.2%：既不是 78.09 的正确舍入，也对不上任何 0–1 事实的 ×100 → 被标出
+    const bad2 = verifyInterpretationNumbers('累计方差解释率为 78.2%。', efa)
     expect(bad2.ok).toBe(false)
-    expect(badTokens(bad2)).toEqual(['78.0%'])
+    expect(bad2.checked).toBe(1)
+    expect(badTokens(bad2)).toEqual(['78.2%'])
 
     // 78.1% 是正确舍入 → 通过
     expect(verifyInterpretationNumbers('累计方差解释率为 78.1%。', efa).ok).toBe(true)
+
+    // T112 已知取舍（行为变化）：事实集里有 0–1 的 q1 共同度 0.7803；×100 得 78.03，
+    // half-up 保留 1 位小数 = 78.0，因此「78.0%」会被当作 0.7803 的百分比而通过。
+    // 跨尺度换算会放大这类数值误配口子（只核对数值，不看标签 / 语义）。
+    const crossScale = verifyInterpretationNumbers('累计方差解释率为 78.0%。', efa)
+    expect(crossScale).toEqual({ ok: true, checked: 1, mismatches: [] })
   })
 
   it('科学计数篡改：ANOVA p=1.67e-31 → 1.76e-31 被标出；精确写法 1.6696692e-31 通过', () => {
@@ -666,6 +676,213 @@ describe('百分比：按百分点比较，% 与全角 ％ 都认', () => {
       checked: 2,
       mismatches: []
     })
+  })
+})
+
+describe('百分比跨尺度（v0.3.8 / T112）：带 % 的 token 额外接受 |fact| ≤ 1 的 ×100 事实（单向）', () => {
+  it('0.7400 / 0.74 → 74.0% 通过；0.7400 → 74.1% 仍被标出；编造 91.0% 仍被标出', () => {
+    expect(verifyAgainst('准确率 74.0%。', 0.7400)).toEqual({
+      ok: true,
+      checked: 1,
+      mismatches: []
+    })
+    expect(verifyAgainst('准确率 74.0%。', 0.74)).toEqual({
+      ok: true,
+      checked: 1,
+      mismatches: []
+    })
+    expect(verifyAgainst('准确率 74.00%。', 0.74)).toEqual({
+      ok: true,
+      checked: 1,
+      mismatches: []
+    })
+    // 全角 ％、数字与 % 之间带空格都识别为百分比 token
+    expect(verifyAgainst('准确率 74.0％。', 0.74).ok).toBe(true)
+    expect(verifyAgainst('准确率 74.0 %。', 0.74).ok).toBe(true)
+
+    const wrong = verifyAgainst('准确率 74.1%。', 0.7400)
+    expect(wrong.ok).toBe(false)
+    expect(wrong.checked).toBe(1)
+    expect(wrong.mismatches).toEqual([
+      { token: '74.1%', index: 4, context: '准确率 74.1%。' }
+    ])
+
+    const fabricated = verifyAgainst('准确率 91.0%。', 0.7400)
+    expect(fabricated.ok).toBe(false)
+    expect(fabricated.checked).toBe(1)
+    expect(badTokens(fabricated)).toEqual(['91.0%'])
+    // 91.0% 只对 0.91 类事实成立
+    expect(verifyAgainst('准确率 91.0%。', 0.91)).toEqual({
+      ok: true,
+      checked: 1,
+      mismatches: []
+    })
+  })
+
+  it('沿用 half-up 与 ≥2 位有效数字：0.8475 → 84.8% 通过、84.7% 被标出；0.0074 → 0.74% 通过、0.7% 被标出', () => {
+    expect(verifyAgainst('提升 84.8%。', 0.8475)).toEqual({ ok: true, checked: 1, mismatches: [] })
+    expect(badTokens(verifyAgainst('提升 84.7%。', 0.8475))).toEqual(['84.7%'])
+    // 0.8475 × 100 = 84.75，half-up 保留 1 位 = 84.8（与既有 0.8475 → 0.848 同一舍入规则）
+    expect(verifyAgainst('提升 84.75%。', 0.8475).ok).toBe(true)
+
+    // 0.0074 × 100 = 0.74：写 0.74%（2 位有效数字）通过；0.7% 只有 1 位有效数字，仍被拒
+    expect(verifyAgainst('占 0.74%。', 0.0074)).toEqual({ ok: true, checked: 1, mismatches: [] })
+    const oneSig = verifyAgainst('占 0.7%。', 0.0074)
+    expect(oneSig.ok).toBe(false)
+    expect(oneSig.checked).toBe(1)
+    expect(badTokens(oneSig)).toEqual(['0.7%'])
+
+    // 0.005 × 100 = 0.5：0.50%（舍入对齐）与 0.5%（scaled 0.5 精确相等，精确相等不受
+    // 「≥2 位有效数字」限制）都通过；而上例 0.7% 是对 0.74 的 1 位小数舍入 → 仍被拒
+    expect(verifyAgainst('占 0.50%。', 0.005)).toEqual({ ok: true, checked: 1, mismatches: [] })
+    expect(verifyAgainst('占 0.5%。', 0.005)).toEqual({ ok: true, checked: 1, mismatches: [] })
+  })
+
+  it('普通 token 仍无相对容差：0.8268 → 82.68% / 82.7% 通过、82.6% 与 82.69% 被标出', () => {
+    expect(verifyAgainst('解释了 82.68% 的方差。', 0.8268)).toEqual({
+      ok: true,
+      checked: 1,
+      mismatches: []
+    })
+    expect(verifyAgainst('解释了 82.7% 的方差。', 0.8268)).toEqual({
+      ok: true,
+      checked: 1,
+      mismatches: []
+    })
+    expect(badTokens(verifyAgainst('解释了 82.6% 的方差。', 0.8268))).toEqual(['82.6%'])
+    // 82.69% 与 82.68 的相对误差仅约 0.012%，但普通写法的相对容差仍只给科学计数法
+    expect(badTokens(verifyAgainst('解释了 82.69% 的方差。', 0.8268))).toEqual(['82.69%'])
+  })
+
+  it('科学计数规则沿用：0.00074 → 7.4e-2% 与 0.074% 通过、7.5e-2% 被标出；0.8268 → 8.27e1% 通过、8.4e1% 被标出', () => {
+    expect(verifyAgainst('占 7.4e-2%。', 0.00074)).toEqual({
+      ok: true,
+      checked: 1,
+      mismatches: []
+    })
+    expect(verifyAgainst('占 0.074%。', 0.00074)).toEqual({
+      ok: true,
+      checked: 1,
+      mismatches: []
+    })
+    // 0.07%：scaled 0.074 按 2 位小数舍入得 0.07，但只剩 1 位有效数字 → 拒
+    expect(badTokens(verifyAgainst('占 0.07%。', 0.00074))).toEqual(['0.07%'])
+    expect(badTokens(verifyAgainst('占 7.5e-2%。', 0.00074))).toEqual(['7.5e-2%'])
+    expect(verifyAgainst('占 8.27e1%。', 0.8268)).toEqual({
+      ok: true,
+      checked: 1,
+      mismatches: []
+    })
+    expect(badTokens(verifyAgainst('占 8.4e1%。', 0.8268))).toEqual(['8.4e1%'])
+  })
+
+  it('边界：fact 0 → 0.0% 通过、0% 被小整数跳过；fact 1 → 100.0% 被阈值白名单跳过；0.999 → 99.9% 通过', () => {
+    expect(verifyAgainst('比例 0.0%。', 0)).toEqual({ ok: true, checked: 1, mismatches: [] })
+    expect(verifyAgainst('比例 0.00%。', 0)).toEqual({ ok: true, checked: 1, mismatches: [] })
+    // 整数 0% 仍按小整数跳过（checked 不含）
+    expect(verifyAgainst('比例 0%。', 0)).toEqual({ ok: true, checked: 0, mismatches: [] })
+    const nonzero = verifyAgainst('比例 0.2%。', 0)
+    expect(nonzero.ok).toBe(false)
+    expect(nonzero.checked).toBe(1)
+    expect(badTokens(nonzero)).toEqual(['0.2%'])
+
+    // 上边界 fact = 1：×100 = 100，但 100%（整数）与 100.0%（值 100）都在阈值白名单里 → 跳过
+    expect(verifyAgainst('准确率 100%，精确 100.0%。', 1)).toEqual({
+      ok: true,
+      checked: 0,
+      mismatches: []
+    })
+    // 非白名单的 99.0% 仍要核对，且不能被 fact 1 当作 100 通过
+    const near = verifyAgainst('准确率 99.0%。', 1)
+    expect(near.ok).toBe(false)
+    expect(near.checked).toBe(1)
+    expect(badTokens(near)).toEqual(['99.0%'])
+    // 接近上边界的 0–1 事实 0.999 × 100 = 99.9（不在白名单）→ 通过
+    expect(verifyAgainst('准确率 99.9%。', 0.999)).toEqual({
+      ok: true,
+      checked: 1,
+      mismatches: []
+    })
+  })
+
+  it('负值：-0.25 → -25.0% 通过、25.0% 被标出；-0.25% 仍按百分点精确匹配', () => {
+    expect(verifyAgainst('变化 -25.0%。', -0.25)).toEqual({
+      ok: true,
+      checked: 1,
+      mismatches: []
+    })
+    expect(verifyAgainst('变化 -0.25%。', -0.25)).toEqual({
+      ok: true,
+      checked: 1,
+      mismatches: []
+    })
+    const signFlipped = verifyAgainst('变化 25.0%。', -0.25)
+    expect(signFlipped.ok).toBe(false)
+    expect(signFlipped.checked).toBe(1)
+    expect(badTokens(signFlipped)).toEqual(['25.0%'])
+    expect(badTokens(verifyAgainst('变化 -25.0%。', 0.25))).toEqual(['-25.0%'])
+    // 下边界 fact = -1 → -100.0%；-100 不在阈值白名单里（白名单只有 +100），照常参与核对
+    expect(verifyAgainst('变化 -100.0%。', -1)).toEqual({
+      ok: true,
+      checked: 1,
+      mismatches: []
+    })
+  })
+
+  it('单向：非百分比 token 不换算；事实 >1 不反向缩放；0.74 对 74.0 / 7.4% 不成立', () => {
+    // 0.74 不能匹配不带 % 的 74.0（哪怕 74.0 正是 0.74 × 100）
+    expect(badTokens(verifyAgainst('准确率 74.0。', 0.74))).toEqual(['74.0'])
+    // 事实 74.0 时：74.0% 仍按原百分点比较通过；0.74% 不反向换算 → 被标出
+    expect(verifyAgainst('准确率 74.0%。', 74.0)).toEqual({
+      ok: true,
+      checked: 1,
+      mismatches: []
+    })
+    expect(badTokens(verifyAgainst('准确率 0.74%。', 74.0))).toEqual(['0.74%'])
+    // 0.74 对 7.4% 也不成立（×100 后是 74，不是 7.4）
+    expect(badTokens(verifyAgainst('准确率 7.4%。', 0.74))).toEqual(['7.4%'])
+  })
+
+  it('|fact| > 1 不参与缩放：1.01 → 101.0% 被标出，1.01% 仍通过（百分点比较）', () => {
+    expect(badTokens(verifyAgainst('占比 101.0%。', 1.01))).toEqual(['101.0%'])
+    expect(verifyAgainst('占比 1.01%。', 1.01)).toEqual({
+      ok: true,
+      checked: 1,
+      mismatches: []
+    })
+  })
+
+  it('checked 计数语义不变：通过 / 未通过逐次计，整数百分比 74% 不计入', () => {
+    const mixed = verifyAgainst(
+      '准确率 74.0%，复核 74.0%，整数写法 74% 跳过，误写 74.1%。',
+      0.74
+    )
+    expect(mixed.ok).toBe(false)
+    expect(mixed.checked).toBe(3) // 74.0% ×2 + 74.1%；74% 不算
+    expect(badTokens(mixed)).toEqual(['74.1%'])
+    const allOk = verifyAgainst('准确率 74.0%，复核 74.0%。', 0.74)
+    expect(allOk).toEqual({ ok: true, checked: 2, mismatches: [] })
+    expect(allOk.ok).toBe(allOk.mismatches.length === 0)
+  })
+
+  it('原有百分点比较保持不变（78.09% ↔ 78.09 与 78.09% ↔ 0.7809 都通过）；事实集不因换算而改变', () => {
+    expect(verifyAgainst('累计方差解释率 78.09%。', 78.09)).toEqual({
+      ok: true,
+      checked: 1,
+      mismatches: []
+    })
+    expect(verifyAgainst('累计方差解释率 78.09%。', 0.7809)).toEqual({
+      ok: true,
+      checked: 1,
+      mismatches: []
+    })
+    expect(verifyAgainst('占比 33.3%。', 33.3)).toEqual({
+      ok: true,
+      checked: 1,
+      mismatches: []
+    })
+    // 事实集原样保留：0.7400 收成 0.74，不会多出 74
+    expect(collectFactNumbers(source({ keyValues: { acc: 0.74 } }))).toEqual([0.74])
   })
 })
 
@@ -1131,16 +1348,29 @@ describe('集成：真实 parser 输出 + 模板化解读', () => {
  * ══════════════════════════════════════════════════════════════════ */
 
 describe('已知取舍（文档化行为）', () => {
-  it('比例 ↔ 百分数不做 ×100 互换：事实 R²=0.8268 时，“解释了 82.68% 的方差”被标出（派生数字不在事实集）', () => {
-    const derived = verifyAgainst('模型解释了 82.68% 的方差。', 0.8268)
-    expect(derived.ok).toBe(false)
-    expect(badTokens(derived)).toEqual(['82.68%'])
-
-    // 直接引用 R² 本身（精确或舍入）则通过
+  it('0–1 比例 ↔ 百分比 token 单向互通（v0.3.8 / T112）：0.8268 → 82.68% 与 0.7400 → 74.0% 通过；反向不换算', () => {
+    // 新行为：0–1 事实按 ×100 对齐带 % 的 token（R²=0.8268 → 82.68%；准确率 0.7400 → 74.0%）
+    expect(verifyAgainst('模型解释了 82.68% 的方差。', 0.8268)).toEqual({
+      ok: true,
+      checked: 1,
+      mismatches: []
+    })
+    expect(verifyAgainst('模型解释了 82.7% 的方差。', 0.8268).ok).toBe(true)
+    // 写错（截断 / 舍入不对）仍被标出
+    expect(badTokens(verifyAgainst('模型解释了 82.6% 的方差。', 0.8268))).toEqual(['82.6%'])
+    // 直接引用 R² 本身（精确或舍入）也通过
     expect(verifyAgainst('R² = 0.83', 0.8268).ok).toBe(true)
-    // 反过来，事实是 0.7400（比例）时写 74.0% 同样对不上；写成 0.74 才通过
-    expect(verifyAgainst('准确率 74.0%', 0.74).ok).toBe(false)
+    expect(verifyAgainst('准确率 74.0%', 0.74)).toEqual({ ok: true, checked: 1, mismatches: [] })
     expect(verifyAgainst('准确率 0.74', 0.74)).toEqual({ ok: true, checked: 1, mismatches: [] })
+    expect(verifyAgainst('准确率 74.1%', 0.74).ok).toBe(false)
+
+    // 反向不换算：非百分比 token 74.0 不被 0.74 匹配；事实 74.0 时 0.74% 也不被匹配
+    expect(badTokens(verifyAgainst('准确率 74.0', 0.74))).toEqual(['74.0'])
+    expect(badTokens(verifyAgainst('准确率 0.74%', 74.0))).toEqual(['0.74%'])
+
+    // 编造的百分比仍被标出；其他派生运算（如 1 - R²）仍不在事实集
+    expect(badTokens(verifyAgainst('准确率 91.0%', 0.74))).toEqual(['91.0%'])
+    expect(badTokens(verifyAgainst('模型解释了 17.32% 的方差。', 0.8268))).toEqual(['17.32%'])
   })
 
   it('只核对“数字在不在事实集”，不核对标签与数字的对应：把均值差 -7.24 写成 t 值仍通过', () => {

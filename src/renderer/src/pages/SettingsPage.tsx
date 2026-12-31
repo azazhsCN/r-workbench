@@ -1,8 +1,23 @@
-import { useState, useEffect, useCallback } from 'react'
+import { useState, useEffect, useCallback, useMemo } from 'react'
 import { useTranslation } from 'react-i18next'
 import { useAI } from '../contexts/AIContext'
 import { useR } from '../contexts/RContext'
+import { useData } from '../contexts/DataContext'
 import { setLanguage, type AppLanguage } from '../i18n'
+import { buildDataContextSummary } from '../services/dataContext'
+import {
+  MAX_PREVIEW_ROWS,
+  buildModelSharingPreviewText,
+  formatSensitiveColumnsInput,
+  getAutoSensitiveColumns,
+  getEffectivePreviewRows,
+  getEffectiveSensitiveColumns,
+  getModelSharingPolicy,
+  parseSensitiveColumnsInput,
+  resetModelSharingPolicy,
+  saveModelSharingPolicy,
+  type ModelSharingPolicy
+} from '../services/modelSharing'
 import {
   OPENCODE_GO_PROVIDER,
   OPENCODE_GO_BASE_URL,
@@ -124,13 +139,99 @@ function formatGoReset(iso: string): string {
 }
 
 export default function SettingsPage() {
-  const { t } = useTranslation()
+  const { t, i18n } = useTranslation()
   const { refreshConfig, service: ai } = useAI()
   const { status: rStatus, detecting: rDetecting, error: rError, detect: rDetect } = useR()
+  const { dataset, profile } = useData()
   const [settings, setSettings] = useState<AppSettings>(DEFAULT_SETTINGS)
   const [saved, setSaved] = useState(false)
   /** 输入框里的 Key 是否来自本机安全存储（而非用户刚刚输入） */
   const [keyLoaded, setKeyLoaded] = useState(false)
+
+  /**
+   * v0.3.8 / T100：「AI 可见数据」（模型外发策略）独立于 `settings` state，
+   * 存到自己的 localStorage 键（`rworkbench_model_sharing`），不碰 API Key。
+   * `sensitiveInput` 是 textarea 原始文本；保存/预览时解析为精确列名数组。
+   */
+  const [sharingPolicy, setSharingPolicy] = useState<ModelSharingPolicy>(() =>
+    getModelSharingPolicy()
+  )
+  const [sensitiveInput, setSensitiveInput] = useState<string>(() =>
+    formatSensitiveColumnsInput(sharingPolicy.sensitiveColumns)
+  )
+  const [sharingSaved, setSharingSaved] = useState(false)
+  const [sharingPreviewOpen, setSharingPreviewOpen] = useState(false)
+
+  const isEn = (i18n.language || '').startsWith('en')
+  /** 带中英文兜底的取词：Lead 补齐 locale 前也能按界面语言显示（补 key 后以 locale 为准） */
+  const tx = (key: string, zh: string, en: string, opts?: Record<string, unknown>): string =>
+    t(key, { ...(opts ?? {}), defaultValue: isEn ? en : zh })
+
+  /** 当前草稿（含未保存的 textarea 自定义敏感列），用于预览与保存 */
+  const draftSharingPolicy = useMemo<ModelSharingPolicy>(
+    () => ({ ...sharingPolicy, sensitiveColumns: parseSensitiveColumnsInput(sensitiveInput) }),
+    [sharingPolicy, sensitiveInput]
+  )
+  const autoSensitiveColumns = useMemo(
+    () => getAutoSensitiveColumns(dataset?.headers ?? []),
+    [dataset]
+  )
+  const effectiveSensitiveColumns = useMemo(
+    () => getEffectiveSensitiveColumns(dataset?.headers ?? [], draftSharingPolicy),
+    [dataset, draftSharingPolicy]
+  )
+  /** 「查看本次将发送给 AI 的内容」：用当前 dataset/profile 构造真实的数据上下文示例（不真正发请求） */
+  const sharingPreviewText = useMemo(() => {
+    if (!sharingPreviewOpen || !dataset) return ''
+    const dataSummary = buildDataContextSummary(dataset, profile, {
+      policy: draftSharingPolicy
+    })
+    return buildModelSharingPreviewText(draftSharingPolicy, {
+      dataSummary,
+      lang: isEn ? 'en' : 'zh'
+    })
+  }, [sharingPreviewOpen, dataset, profile, draftSharingPolicy, isEn])
+
+  const persistSharingPolicy = (): ModelSharingPolicy => {
+    const persisted = saveModelSharingPolicy(draftSharingPolicy)
+    setSharingPolicy(persisted)
+    setSensitiveInput(formatSensitiveColumnsInput(persisted.sensitiveColumns))
+    setSharingSaved(true)
+    setTimeout(() => setSharingSaved(false), 2000)
+    return persisted
+  }
+
+  const handleResetSharing = (): void => {
+    // 「恢复默认」立即落盘：默认仅汇总、0 行预览、不发送 rawOutput、无自定义敏感列
+    const defaults = resetModelSharingPolicy()
+    setSharingPolicy(defaults)
+    setSensitiveInput('')
+    setSharingSaved(true)
+    setTimeout(() => setSharingSaved(false), 2000)
+  }
+
+  const setSharingMode = (mode: ModelSharingPolicy['mode']): void => {
+    setSharingSaved(false)
+    setSharingPolicy((prev) => ({
+      ...prev,
+      mode,
+      // 打开预览时若行数为 0，默认给 3 行；关闭预览时归零，避免下次误开
+      previewRows: mode === 'preview' ? (prev.previewRows > 0 ? prev.previewRows : 3) : 0
+    }))
+  }
+
+  const setSharingPreviewRows = (rows: number): void => {
+    setSharingSaved(false)
+    setSharingPolicy((prev) => ({
+      ...prev,
+      previewRows: Math.max(1, Math.min(MAX_PREVIEW_ROWS, Math.trunc(rows) || 1))
+    }))
+  }
+
+  const setSharingRawOutput = (enabled: boolean): void => {
+    setSharingSaved(false)
+    setSharingPolicy((prev) => ({ ...prev, sendRawOutput: enabled }))
+  }
 
   // 验证状态
   const [verifyStatus, setVerifyStatus] = useState<VerifyStatus>('idle')
@@ -229,6 +330,10 @@ export default function SettingsPage() {
     // S1: 不将 aiApiKey 写入 localStorage，避免明文残留
     const { aiApiKey, ...safeSettings } = settings
     localStorage.setItem('rworkbench_settings', JSON.stringify(safeSettings))
+
+    // v0.3.8 / T100：底部「保存设置」也一并保存「AI 可见数据」策略
+    // （独立保存按钮走同一个 persistSharingPolicy；两者都写 rworkbench_model_sharing）
+    persistSharingPolicy()
 
     // API Key 仅通过 safeStorage 加密存储
     if (window.api?.config && aiApiKey) {
@@ -661,6 +766,317 @@ export default function SettingsPage() {
               </div>
             </div>
           )}
+        </div>
+
+        {/* ── AI 可见数据（v0.3.8 / T100 模型外发控制） ── */}
+        <div className="settings-section">
+          <div className="settings-section-title">
+            🔐 {tx('settings.section.sharing', 'AI 可见数据', 'Data visible to AI')}
+          </div>
+          <div className="settings-desc" style={{ marginBottom: 14, lineHeight: 1.7 }}>
+            {tx(
+              'settings.sharing.desc',
+              '统计分析在本机 R 中执行；使用 AI 对话或结果解读时，以下所选内容会发送给你配置的 AI 服务商。默认仅发送数据画像与聚合统计，不发送原始数据行，也不发送原始 R 输出。',
+              'Statistical analysis runs in local R. When you use AI chat or result interpretation, the content selected below is sent to your AI provider. By default only data profiles and aggregate statistics are sent — no raw data rows and no raw R output.'
+            )}
+            <br />
+            {tx(
+              'settings.sharing.notAnonymized',
+              '这是最小化发送，不是匿名化保证；若数据可从其余列反推身份，请勿交给 AI 服务商。',
+              'This is data minimisation, not an anonymisation guarantee. If identities can be inferred from the remaining columns, do not share the data with an AI provider.'
+            )}
+          </div>
+
+          {/* 外发模式 */}
+          <div style={{ marginBottom: 16 }}>
+            <label className="settings-label">
+              {tx('settings.sharing.mode.label', '外发模式', 'Sharing mode')}
+            </label>
+            <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap', marginTop: 6 }}>
+              <button
+                type="button"
+                className={`btn btn-sm ${
+                  draftSharingPolicy.mode === 'summary_only' ? 'active' : 'btn-secondary'
+                }`}
+                onClick={() => setSharingMode('summary_only')}
+              >
+                {tx(
+                  'settings.sharing.mode.summaryOnly',
+                  '仅汇总（不发送原始行）',
+                  'Summary only (no raw rows)'
+                )}
+              </button>
+              <button
+                type="button"
+                className={`btn btn-sm ${
+                  draftSharingPolicy.mode === 'preview' ? 'active' : 'btn-secondary'
+                }`}
+                onClick={() => setSharingMode('preview')}
+              >
+                {tx('settings.sharing.mode.preview', '允许数据预览', 'Allow data preview')}
+              </button>
+            </div>
+            <div className="settings-desc" style={{ marginTop: 6, lineHeight: 1.7 }}>
+              {tx(
+                'settings.sharing.mode.hint',
+                '默认「仅汇总」：只发送列画像、聚合统计与已执行步骤摘要。选择「允许数据预览」后，才会发送下方指定行数的原始数据（敏感列仍隐藏）。',
+                'Default “Summary only”: only column profiles, aggregates and executed-step summaries are sent. “Allow data preview” sends the number of raw rows selected below (sensitive columns are still hidden).'
+              )}
+            </div>
+          </div>
+
+          {/* 预览行数 */}
+          <div style={{ marginBottom: 16 }}>
+            <label className="settings-label">
+              {tx('settings.sharing.previewRows.label', '预览行数', 'Preview rows')}
+            </label>
+            <div style={{ display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap', marginTop: 6 }}>
+              {Array.from({ length: MAX_PREVIEW_ROWS }, (_, i) => i + 1).map((n) => (
+                <button
+                  key={n}
+                  type="button"
+                  className={`btn btn-sm ${
+                    draftSharingPolicy.mode === 'preview' && draftSharingPolicy.previewRows === n
+                      ? 'active'
+                      : 'btn-secondary'
+                  }`}
+                  disabled={draftSharingPolicy.mode !== 'preview'}
+                  onClick={() => setSharingPreviewRows(n)}
+                >
+                  {n} {tx('settings.sharing.previewRows.unit', '行', 'row(s)')}
+                </button>
+              ))}
+              <span style={{ fontSize: 12, color: 'var(--text-tertiary)' }}>
+                {draftSharingPolicy.mode === 'preview'
+                  ? tx(
+                      'settings.sharing.previewRows.effective',
+                      `当前生效：最多发送 ${getEffectivePreviewRows(draftSharingPolicy)} 行原始数据`,
+                      `Effective: up to ${getEffectivePreviewRows(draftSharingPolicy)} raw row(s)`,
+                      { rows: getEffectivePreviewRows(draftSharingPolicy) }
+                    )
+                  : tx(
+                      'settings.sharing.previewRows.off',
+                      '当前未开启预览：发送 0 行原始数据',
+                      'Preview is off: 0 raw rows sent'
+                    )}
+              </span>
+            </div>
+          </div>
+
+          {/* 自定义敏感列 */}
+          <div style={{ marginBottom: 16 }}>
+            <label className="settings-label" htmlFor="sharing-sensitive-columns">
+              {tx('settings.sharing.sensitive.label', '自定义敏感列', 'Custom sensitive columns')}
+            </label>
+            <div className="settings-desc" style={{ marginBottom: 6, lineHeight: 1.7 }}>
+              {tx(
+                'settings.sharing.sensitive.hint',
+                '每行一个精确列名（区分大小写）。这些列的列名与取值不会出现在发给 AI 的数据上下文和解读表格中。',
+                'One exact column name per line (case-sensitive). Their names and values are excluded from the data context and interpretation tables sent to AI.'
+              )}
+            </div>
+            <textarea
+              id="sharing-sensitive-columns"
+              value={sensitiveInput}
+              onChange={(e) => {
+                setSensitiveInput(e.target.value)
+                setSharingSaved(false)
+              }}
+              placeholder={tx(
+                'settings.sharing.sensitive.placeholder',
+                '例如：\n姓名\n学号\n家庭住址',
+                'e.g.\nname\nstudent_id\nhome_address'
+              )}
+              rows={4}
+              style={{
+                width: '100%',
+                resize: 'vertical',
+                fontFamily: 'inherit',
+                fontSize: 13,
+                lineHeight: 1.6,
+                padding: '8px 10px',
+                border: '1px solid var(--border)',
+                borderRadius: 'var(--radius-md)'
+              }}
+            />
+          </div>
+
+          {/* 自动识别 / 当前有效敏感列 */}
+          <div
+            style={{
+              marginBottom: 16,
+              padding: '10px 12px',
+              background: 'var(--bg-tertiary)',
+              borderRadius: 'var(--radius-md)',
+              fontSize: 12,
+              lineHeight: 1.8
+            }}
+          >
+            <div>
+              <span style={{ fontWeight: 600 }}>
+                {tx(
+                  'settings.sharing.sensitive.autoLabel',
+                  '自动识别的标识列',
+                  'Auto-detected identifier columns'
+                )}
+                {isEn ? ': ' : '：'}
+              </span>
+              {!dataset
+                ? tx(
+                    'settings.sharing.sensitive.autoNoData',
+                    '导入数据后自动识别（ID / 学号 / 姓名 / 电话 / 身份证 / 邮箱 / 地址 等）',
+                    'Detected after importing data (ID, student number, name, phone, ID card, email, address, etc.)'
+                  )
+                : autoSensitiveColumns.length > 0
+                ? autoSensitiveColumns.join(isEn ? ', ' : '、')
+                : tx(
+                    'settings.sharing.sensitive.autoNone',
+                    '当前数据中未识别到标识列',
+                    'No identifier columns detected in the current dataset'
+                  )}
+            </div>
+            <div>
+              <span style={{ fontWeight: 600 }}>
+                {tx(
+                  'settings.sharing.sensitive.effectiveLabel',
+                  '当前有效敏感列（不会发送给 AI）',
+                  'Effective sensitive columns (never sent to AI)'
+                )}
+                {isEn ? ': ' : '：'}
+              </span>
+              {!dataset
+                ? tx(
+                    'settings.sharing.sensitive.effectiveNoData',
+                    '未导入数据：保存后仅对解读表格中的同名列与自定义列生效',
+                    'No dataset loaded: the saved list applies to matching names in interpretation tables'
+                  )
+                : effectiveSensitiveColumns.length > 0
+                ? effectiveSensitiveColumns.join(isEn ? ', ' : '、')
+                : tx('settings.sharing.sensitive.effectiveNone', '无', 'None')}
+            </div>
+          </div>
+
+          {/* 原始 R 输出 */}
+          <div style={{ marginBottom: 16 }}>
+            <label
+              style={{
+                display: 'flex',
+                alignItems: 'flex-start',
+                gap: 8,
+                fontSize: 13,
+                fontWeight: 600,
+                cursor: 'pointer'
+              }}
+            >
+              <input
+                type="checkbox"
+                checked={draftSharingPolicy.sendRawOutput}
+                onChange={(e) => setSharingRawOutput(e.target.checked)}
+                style={{ marginTop: 3 }}
+              />
+              <span>
+                {tx(
+                  'settings.sharing.rawOutput.label',
+                  '发送原始 R 输出（结果解读）',
+                  'Send raw R output (for result interpretation)'
+                )}
+              </span>
+            </label>
+            <div className="settings-desc" style={{ marginTop: 6, lineHeight: 1.7 }}>
+              {tx(
+                'settings.sharing.rawOutput.hint',
+                '默认关闭。开启后，结果解读请求会附带截断后的原始 R 输出（可能包含变量名与运行日志）；敏感列的表格列与关键数值屏蔽仍然生效。',
+                'Off by default. When enabled, result interpretation requests include the truncated raw R output (which may contain variable names and run logs). Sensitive table columns and key values are still masked.'
+              )}
+            </div>
+          </div>
+
+          {/* 查看本次将发送的内容 */}
+          <div style={{ marginBottom: 8 }}>
+            <button
+              type="button"
+              className="btn btn-secondary btn-sm"
+              onClick={() => setSharingPreviewOpen((v) => !v)}
+            >
+              👁️{' '}
+              {sharingPreviewOpen
+                ? tx('settings.sharing.preview.hide', '收起预览', 'Hide preview')
+                : tx(
+                    'settings.sharing.preview.button',
+                    '查看本次将发送给 AI 的内容',
+                    'Preview what will be sent to AI'
+                  )}
+            </button>
+          </div>
+          {sharingPreviewOpen && (
+            <div style={{ marginBottom: 16 }}>
+              {!dataset ? (
+                <div className="settings-desc">
+                  {tx(
+                    'settings.sharing.preview.noData',
+                    '尚未导入数据：导入后这里会显示实际将发送的数据上下文示例。',
+                    'No dataset loaded yet: once you import data, an example of the data context to be sent will appear here.'
+                  )}
+                </div>
+              ) : (
+                <>
+                  <div style={{ fontSize: 12, color: 'var(--text-secondary)', marginBottom: 6 }}>
+                    {tx(
+                      'settings.sharing.preview.title',
+                      '本次将发送给 AI 的内容（数据上下文示例）',
+                      'Content that would be sent to AI (data-context example)'
+                    )}
+                  </div>
+                  <pre
+                    style={{
+                      margin: 0,
+                      padding: 10,
+                      background: 'var(--bg-tertiary)',
+                      borderRadius: 'var(--radius-md)',
+                      fontSize: 12,
+                      lineHeight: 1.6,
+                      whiteSpace: 'pre-wrap',
+                      wordBreak: 'break-word',
+                      maxHeight: 320,
+                      overflow: 'auto'
+                    }}
+                  >
+                    {sharingPreviewText}
+                  </pre>
+                  <div className="settings-desc" style={{ marginTop: 6, lineHeight: 1.7 }}>
+                    {tx(
+                      'settings.sharing.preview.note',
+                      '以上为按当前（未保存）设置生成的数据上下文；实际请求还会包含固定系统提示词与你在对话中的提问，结果解读请求还会包含结果表格与关键数值（同样受敏感列策略约束）。此处只展示文本，不会真正发送。',
+                      'Generated from the current (unsaved) settings. A real request also includes the fixed system prompt and your chat messages; interpretation requests also include result tables and key values (subject to the same sensitive-column policy). Nothing is actually sent here.'
+                    )}
+                  </div>
+                </>
+              )}
+            </div>
+          )}
+
+          {/* 保存 / 恢复默认 */}
+          <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap', alignItems: 'center' }}>
+            <button type="button" className="btn btn-secondary btn-sm" onClick={persistSharingPolicy}>
+              {sharingSaved
+                ? tx('settings.sharing.saved', '✅ 已保存', '✅ Saved')
+                : `💾 ${tx(
+                    'settings.sharing.save',
+                    '保存 AI 可见数据设置',
+                    'Save data-visible-to-AI settings'
+                  )}`}
+            </button>
+            <button type="button" className="btn btn-ghost btn-sm" onClick={handleResetSharing}>
+              {tx('settings.sharing.reset', '恢复默认', 'Reset to defaults')}
+            </button>
+            <span style={{ fontSize: 12, color: 'var(--text-tertiary)' }}>
+              {tx(
+                'settings.sharing.saveHint',
+                '保存后立即生效；底部「保存设置」也会一并保存本策略。',
+                'Saved settings take effect immediately; the bottom “Save settings” button also saves this policy.'
+              )}
+            </span>
+          </div>
         </div>
 
         {/* ── R 环境 ── */}

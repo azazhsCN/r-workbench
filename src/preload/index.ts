@@ -1,5 +1,12 @@
 import { contextBridge, ipcRenderer } from 'electron'
 import type { DocxReportRequest, DocxReportResult } from '../shared/docxReport'
+import type { RExecuteResult, RPlotResult, RRunOptions } from '../shared/types'
+import type {
+  SessionClearResult,
+  SessionPatch,
+  SessionPatchResult,
+  SessionSnapshot
+} from '../shared/session'
 
 /**
  * 注意：IPC 返回值经过 Electron 的结构化克隆，`Buffer` **不会**保留（到渲染进程是 `Uint8Array`）。
@@ -44,18 +51,29 @@ const api = {
       ipcRenderer.invoke('r:detect') as Promise<{
         found: boolean; path: string; version: string; searched?: string[]
       }>,
-    execute: (code: string, dataCsv?: string) =>
-      ipcRenderer.invoke('r:execute', code, dataCsv) as Promise<{
-        success: boolean; output: string; errors: string[]; stderr: string
-        /** R 运行期间的 warning（v0.2.7 起真正接通） */
-        warnings?: string[]
-        timedOut: boolean; truncated: boolean
-      }>,
-    plot: (code: string, dataCsv?: string) =>
-      ipcRenderer.invoke('r:plot', code, dataCsv) as Promise<{
-        success: boolean; base64: string | null; path: string | null; error: string | null
-        stderr?: string; warnings?: string[]; timedOut?: boolean
-      }>,
+    /**
+     * 执行 R 代码（T105 起支持可选第 3 参）。
+     * - 旧调用 `execute(code, dataCsv)` 完全兼容（不带 runId 则不可取消、不带 guard 则不做扫描）；
+     * - `options.runId`：配合 `r.cancel(runId)` 取消；
+     * - `options.guard: true`：先做高危扫描，命中且未 `allowRisky` 时返回 `{ blocked: true, riskHits }` 且不执行；
+     * - `options.allowRisky: true`：用户确认后跳过阻断（命中仍附在返回的 `riskHits` 上）。
+     * 返回类型见 `@shared/types` 的 `RExecuteResult`（新增 `cancelled / blocked / riskHits`）。
+     */
+    execute: (code: string, dataCsv?: string, options?: RRunOptions) =>
+      ipcRenderer.invoke('r:execute', code, dataCsv, options) as Promise<RExecuteResult>,
+    /**
+     * 绘图（T105 起支持可选第 3 参）。options 仅 `runId` 生效（用于取消）；`r:plot` 不做 guard。
+     * 返回类型见 `@shared/types` 的 `RPlotResult`（新增 `cancelled` 等）。
+     */
+    plot: (code: string, dataCsv?: string, options?: RRunOptions) =>
+      ipcRenderer.invoke('r:plot', code, dataCsv, options) as Promise<RPlotResult>,
+    /**
+     * 取消正在运行的 R 任务（r:execute / r:plot 通用，按 runId）。
+     * - `{ ok: true }`：找到任务并已 abort；对应 execute/plot 的 Promise 随后返回 `cancelled: true`；
+     * - `{ ok: false }`：runId 非法或任务不存在（已结束 / 已取消 / 被同 runId 的新任务覆盖）。
+     */
+    cancel: (runId: string) =>
+      ipcRenderer.invoke('r:cancel', runId) as Promise<{ ok: boolean }>,
     packages: (names: string[]) =>
       ipcRenderer.invoke('r:packages', names) as Promise<{ installed: string[] }>,
     install: (packageName: string) =>
@@ -91,6 +109,17 @@ const api = {
       }>,
     loadApiKey: (provider: string) =>
       ipcRenderer.invoke('config:loadApiKey', provider) as Promise<string | null>
+  },
+
+  // ── 会话持久化（T106） ──
+  session: {
+    /** 读取上次会话；无会话 / 文件损坏 / 失败均返回 null（不抛） */
+    load: () => ipcRenderer.invoke('session:load') as Promise<SessionSnapshot | null>,
+    /** 顶层浅合并补丁（messages / steps 整体替换）；返回 { ok, error? }，失败不破坏旧文件 */
+    patch: (patch: SessionPatch) =>
+      ipcRenderer.invoke('session:patch', patch) as Promise<SessionPatchResult>,
+    /** 清空会话（删除 userData/session-v1.json；不删损坏备份） */
+    clear: () => ipcRenderer.invoke('session:clear') as Promise<SessionClearResult>
   },
 
   // ── 剪贴板 ──

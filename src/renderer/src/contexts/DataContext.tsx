@@ -8,6 +8,7 @@ import {
 } from 'react'
 import type { ParseResult } from '../services/dataService'
 import type { DatasetProfile } from '../services/columnProfile'
+import { computeDatasetFingerprint } from '../services/datasetFingerprint'
 
 /**
  * 「从推荐跳到向导」的预选请求（v0.3.5 / T73）。
@@ -55,6 +56,14 @@ interface DataContextValue {
   numericColumns: string[]
   stringColumns: string[]
   allColumns: string[]
+  /**
+   * 当前数据集指纹（v0.3.8 / T101）。
+   *
+   * 用于判断 AnalysisStep 是否仍对应当前数据（stale 检测），并写入 step 的
+   * `datasetFingerprint`。按 dataset 引用缓存——同一份数据只算一次（20 万行 × 30 列实测 ~154ms）。
+   * 无数据时为 null。
+   */
+  datasetFingerprint: string | null
   /**
    * 当前数据集的列画像（v0.3.5 / T70）。
    *
@@ -105,6 +114,12 @@ export function DataProvider({ children }: { children: ReactNode }) {
 
   const allColumns = useMemo(() => dataset?.headers ?? [], [dataset])
 
+  // T101：按 dataset 引用缓存指纹（20 万行 × 30 列约 154ms，不要在每次渲染/每次输入时重算）
+  const datasetFingerprint = useMemo(
+    () => (dataset ? computeDatasetFingerprint(dataset) : null),
+    [dataset]
+  )
+
   const profile = useMemo(() => dataset?.profile ?? null, [dataset])
 
   const getNumericColumns = useCallback(() => numericColumns, [numericColumns])
@@ -132,6 +147,7 @@ export function DataProvider({ children }: { children: ReactNode }) {
       numericColumns,
       stringColumns,
       allColumns,
+      datasetFingerprint,
       profile,
       pendingSelection,
       requestSelection,
@@ -147,6 +163,7 @@ export function DataProvider({ children }: { children: ReactNode }) {
       numericColumns,
       stringColumns,
       allColumns,
+      datasetFingerprint,
       profile,
       pendingSelection,
       requestSelection,

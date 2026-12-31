@@ -12,8 +12,11 @@
 import { useMemo, useState, type CSSProperties } from 'react'
 import { useTranslation } from 'react-i18next'
 import { useAnalysisSteps } from '../contexts/AnalysisStepsContext'
+import { useData } from '../contexts/DataContext'
 import { formatStepParams } from '../services/analysisSteps'
 import { buildReportSections, type ReportTranslator } from '../services/reportSections'
+import { isStepStale } from '../services/datasetFingerprint'
+import { evaluateStepOutput, getStepStatusKey, describeMissingOutputs } from '../services/methodOutputContracts'
 import { escapeHtml } from './threeLineTableUtils'
 import type { DocxReportRequest, DocxReportSectionInput } from '@shared/docxReport'
 
@@ -67,22 +70,35 @@ img{max-width:100%} figure{text-align:center} figcaption{font-size:10pt;color:#5
 }
 
 export default function ReportExportButton({ className, style }: ReportExportButtonProps) {
-  const { t } = useTranslation()
+  const { t, i18n } = useTranslation()
   const { steps } = useAnalysisSteps()
+  const { datasetFingerprint } = useData()
   const [open, setOpen] = useState(false)
   const [selected, setSelected] = useState<Set<string>>(new Set())
+  const [includeStale, setIncludeStale] = useState(false)
   const [title, setTitle] = useState('')
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState('')
 
   const methodLabel = (m: string) => t(`wizard.method.${m}`, { defaultValue: m })
+  const locale: 'zh-CN' | 'en-US' = i18n.language && i18n.language.toLowerCase().startsWith('en') ? 'en-US' : 'zh-CN'
 
-  // 默认勾选所有有内容的步骤（表格/解读/图任一）
+  // v0.3.8 / T101：stale = 与当前数据集指纹不一致（或当前无数据）
+  const staleIds = useMemo(
+    () => new Set(steps.filter((s) => isStepStale(s, datasetFingerprint)).map((s) => s.id)),
+    [steps, datasetFingerprint]
+  )
+  const activeSteps = useMemo(() => steps.filter((s) => !staleIds.has(s.id)), [steps, staleIds])
+
+  // 默认勾选所有「未过期且有内容」的步骤（表格 / 解读 / 图任一）；过期步骤默认不选
   const openDialog = () => {
     const defaults = new Set(
-      steps.filter((s) => s.tables.length > 0 || s.interpretation || s.plots.length > 0).map((s) => s.id)
+      activeSteps
+        .filter((s) => s.tables.length > 0 || s.interpretation || s.plots.length > 0 || s.diagnostics.length > 0)
+        .map((s) => s.id)
     )
-    setSelected(defaults.size > 0 ? defaults : new Set(steps.map((s) => s.id)))
+    setSelected(defaults.size > 0 ? defaults : new Set(activeSteps.map((s) => s.id)))
+    setIncludeStale(false)
     setTitle(t('report.defaultTitle'))
     setError('')
     setOpen(true)
@@ -97,13 +113,46 @@ export default function ReportExportButton({ className, style }: ReportExportBut
     })
   }
 
+  /** 当前允许勾选的步骤：过期步骤需显式打开「仍要包含已过期的步骤」 */
+  const selectableSteps = useMemo(
+    () => steps.filter((s) => includeStale || !staleIds.has(s.id)),
+    [steps, includeStale, staleIds]
+  )
+
   const selectedSteps = useMemo(() => steps.filter((s) => selected.has(s.id)), [steps, selected])
+
+  // v0.3.8 / T102 + T101：导出前评估——缺失输出 / 诊断失败 / 未做预检 / 已确认风险 / 过期步骤
+  const selectedAssessments = useMemo(
+    () => selectedSteps.map((s) => ({ step: s, a: evaluateStepOutput(s) })),
+    [selectedSteps]
+  )
+  const incompleteItems = selectedAssessments
+    .filter(({ a }) => a.completeness === 'incomplete')
+    .map(({ step, a }) => ({
+      name: methodLabel(step.method),
+      missing: describeMissingOutputs(a, locale)
+    }))
+  const diagnosticFailedCount = selectedAssessments.filter(({ a }) => a.diagnosticQuality === 'failed').length
+  const untestedCount = selectedAssessments.filter(
+    ({ step }) => step.precheck && (!step.precheck.methodKnown || !step.precheck.checked)
+  ).length
+  const overriddenCount = selectedAssessments.filter(
+    ({ step }) =>
+      (step.preconditionOverrides?.length ?? 0) > 0 ||
+      Boolean(step.precheck && step.precheck.checked && !step.precheck.passed)
+  ).length
+  const staleSelected = selectedSteps.filter((s) => staleIds.has(s.id))
+  const hasIncomplete = incompleteItems.length > 0
 
   const handleExport = async () => {
     setError('')
     if (selectedSteps.length === 0) {
       setError(t('report.pickAtLeastOne'))
       return
+    }
+    // 显式确认（T101：默认不选 stale；若用户勾选并导出，再次确认混用旧数据）
+    if (staleSelected.length > 0 && typeof window.confirm === 'function') {
+      if (!window.confirm(t('step.stale.includeConfirm'))) return
     }
     const reportTitle = title.trim() || t('report.defaultTitle')
     const sections = buildReportSections(selectedSteps, t as unknown as ReportTranslator)
@@ -209,14 +258,14 @@ export default function ReportExportButton({ className, style }: ReportExportBut
               }}
             />
 
-            <div style={{ display: 'flex', alignItems: 'center', gap: 8, marginBottom: 6 }}>
+            <div style={{ display: 'flex', alignItems: 'center', gap: 8, marginBottom: 6, flexWrap: 'wrap' }}>
               <span style={{ fontSize: 13, fontWeight: 600 }}>
                 {t('report.stepsLabel', { count: steps.length })}
               </span>
               <button
                 type="button"
                 className="btn btn-ghost btn-sm"
-                onClick={() => setSelected(new Set(steps.map((s) => s.id)))}
+                onClick={() => setSelected(new Set(selectableSteps.map((s) => s.id)))}
                 style={{ fontSize: 12, padding: '2px 8px' }}
               >
                 {t('report.selectAll')}
@@ -231,6 +280,27 @@ export default function ReportExportButton({ className, style }: ReportExportBut
               </button>
             </div>
 
+            {/* v0.3.8 / T101：过期步骤默认不选、不进报告；可显式覆盖（二次确认） */}
+            {staleIds.size > 0 && (
+              <div style={{ fontSize: 11, color: 'var(--text-tertiary)', marginBottom: 8, display: 'flex', gap: 10, flexWrap: 'wrap', alignItems: 'center' }}>
+                <span>⚠️ {t('report.staleExcluded', { count: staleIds.size })}</span>
+                <label style={{ display: 'inline-flex', alignItems: 'center', gap: 4, cursor: 'pointer' }}>
+                  <input
+                    type="checkbox"
+                    checked={includeStale}
+                    onChange={(e) => {
+                      const next = e.target.checked
+                      setIncludeStale(next)
+                      if (!next) {
+                        setSelected((prev) => new Set([...prev].filter((id) => !staleIds.has(id))))
+                      }
+                    }}
+                  />
+                  {t('report.staleInclude')}
+                </label>
+              </div>
+            )}
+
             <div
               style={{
                 border: '1px solid var(--border)',
@@ -242,6 +312,11 @@ export default function ReportExportButton({ className, style }: ReportExportBut
             >
               {steps.map((s) => {
                 const params = formatStepParams(s.params)
+                const isStaleRow = staleIds.has(s.id)
+                const canSelect = !isStaleRow || includeStale
+                const assessment = evaluateStepOutput(s)
+                const statusLabel = s.cancelled ? t('r.cancelled') : t(getStepStatusKey(assessment))
+                const untested = Boolean(s.precheck && (!s.precheck.methodKnown || !s.precheck.checked))
                 return (
                   <label
                     key={s.id}
@@ -251,19 +326,33 @@ export default function ReportExportButton({ className, style }: ReportExportBut
                       alignItems: 'flex-start',
                       padding: '8px 10px',
                       borderBottom: '1px solid var(--border)',
-                      cursor: 'pointer',
+                      cursor: canSelect ? 'pointer' : 'not-allowed',
+                      opacity: canSelect ? 1 : 0.55,
                       fontSize: 13
                     }}
                   >
-                    <input type="checkbox" checked={selected.has(s.id)} onChange={() => toggle(s.id)} style={{ marginTop: 3 }} />
+                    <input
+                      type="checkbox"
+                      checked={canSelect && selected.has(s.id)}
+                      disabled={!canSelect}
+                      onChange={() => toggle(s.id)}
+                      style={{ marginTop: 3 }}
+                    />
                     <span style={{ flex: 1 }}>
                       <span style={{ fontWeight: 600 }}>{methodLabel(s.method)}</span>{' '}
                       <span style={{ fontSize: 11, color: 'var(--text-tertiary)' }}>
                         {s.source === 'wizard' ? t('step.source.wizard') : t('step.source.chat')}
                         {' · '} {t('step.count.tables', { count: s.tables.length })}
                         {' · '} {t('step.count.plots', { count: s.plots.length })}
-                        {!s.success ? ` · ${t('step.failed')}` : ''}
                       </span>
+                      <div style={{ fontSize: 11, color: 'var(--text-tertiary)', marginTop: 2 }}>
+                        {statusLabel}
+                        {isStaleRow ? ` · ⚠️ ${t('step.stale')}` : ''}
+                        {untested ? ` · ${t('step.untested')}` : ''}
+                        {s.precheck && s.precheck.checked && !s.precheck.passed
+                          ? ` · ${t('step.precheck.failedOverridden')}`
+                          : ''}
+                      </div>
                       {params && (
                         <div style={{ fontSize: 12, color: 'var(--text-tertiary)', marginTop: 2 }}>{params}</div>
                       )}
@@ -272,6 +361,48 @@ export default function ReportExportButton({ className, style }: ReportExportBut
                 )
               })}
             </div>
+
+            {/* v0.3.8 / T102 + T101：导出前提示（缺失输出 / 诊断失败 / 未做预检 / 已确认风险 / 过期步骤） */}
+            {(hasIncomplete || diagnosticFailedCount > 0 || untestedCount > 0 || overriddenCount > 0 || staleSelected.length > 0) && (
+              <div
+                role="note"
+                style={{
+                  fontSize: 12,
+                  border: '1px solid var(--warning)',
+                  background: 'var(--warning-bg)',
+                  borderRadius: 'var(--radius-md)',
+                  padding: '8px 10px',
+                  marginBottom: 12,
+                  lineHeight: 1.7
+                }}
+              >
+                {hasIncomplete && (
+                  <div>
+                    <strong>⚠️ {t('analysis.report.incompleteTitle')}</strong>
+                    <ul style={{ margin: '2px 0 4px', paddingLeft: 18 }}>
+                      {incompleteItems.map((item, i) => (
+                        <li key={`inc-${i}`}>
+                          {item.name}：{item.missing.join('；') || t('analysis.missing.failedStep')}
+                        </li>
+                      ))}
+                    </ul>
+                  </div>
+                )}
+                {diagnosticFailedCount > 0 && (
+                  <div>❌ {t('analysis.report.diagnosticFailure')} ({diagnosticFailedCount})</div>
+                )}
+                {untestedCount > 0 && <div>ℹ️ {t('report.untestedWarning', { count: untestedCount })}</div>}
+                {overriddenCount > 0 && <div>⚠️ {t('report.overriddenWarning', { count: overriddenCount })}</div>}
+                {staleSelected.length > 0 && (
+                  <div>
+                    ⚠️ {t('report.staleIncludeWarning', {
+                      count: staleSelected.length,
+                      names: staleSelected.map((s) => methodLabel(s.method)).join(' / ')
+                    })}
+                  </div>
+                )}
+              </div>
+            )}
 
             {error && (
               <div
@@ -295,7 +426,7 @@ export default function ReportExportButton({ className, style }: ReportExportBut
                 {t('common.cancel')}
               </button>
               <button type="button" className="btn btn-primary" onClick={() => void handleExport()} disabled={busy}>
-                {busy ? t('report.exporting') : t('report.exportAction')}
+                {busy ? t('report.exporting') : hasIncomplete ? t('analysis.report.exportAnyway') : t('report.exportAction')}
               </button>
             </div>
           </div>

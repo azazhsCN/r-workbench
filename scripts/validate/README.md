@@ -33,6 +33,8 @@ scripts/validate/generated/<dataset>.R + <dataset>.csv + manifest.txt
 
 - Node.js（用于 esbuild 打包 `rService.ts`；`npm ci` 即可）
 - R >= 4.2（建议 4.4+），**仅需 base R**
+- **UTF-8 locale**（读取含中文列名的 fixtures 必需）。`LC_CTYPE` 为 `C` / `POSIX` 时会自动尝试
+  切到 UTF-8；仍失败则打印可操作提示并 exit 2（不跑出假 FAIL）。详见 §3.1。
 - 可选：`psych`（信度分析的第二个独立实现）。默认缺失只记 SKIP；设置
   `RWB_REQUIRE_PSYCH=1` 时缺失判为 FAIL。
 
@@ -54,6 +56,68 @@ Rscript scripts/validate/run_validation.R
 
 脚本会自行调用 `generate_fixtures.mjs` 重新生成 fixtures（`--no-regenerate` 可跳过），
 逐条打印断言，并写出 `VALIDATION_RESULTS.md`（路径基于脚本自身位置，不依赖 cwd）。
+
+### 3.1 locale 要求与自动适配（v0.3.8 / T110）
+
+`run_validation.R` 要读取含中文列名的 fixture（如 `中文列`），因此需要 **UTF-8** 的 `LC_CTYPE`。
+Linux 的 `LC_ALL=C` 下 `read.csv()` 读中文列名会报 `invalid input found on input connection`，
+产生 12 条**假 FAIL**（第三方实测 1179 PASS / 12 FAIL）——那不是统计错误，是 locale 问题。
+
+脚本顶部的处理（在读取 fixtures、生成任何断言之前）：
+
+1. 读取 `Sys.getlocale("LC_CTYPE")`。只有它是 `C` / `POSIX`（精确匹配；`C.UTF-8` 已是 UTF-8，
+   **不会**被误判）时，才依次尝试：`C.UTF-8` → `en_US.UTF-8` → `en_US.utf8` →
+   `Sys.setlocale("LC_CTYPE", "")`（Windows 回系统默认）。
+2. 成功即停，并打印一行 `>> locale 自适应：LC_CTYPE 从 C 切到 …（UTF-8）`。
+   已是 UTF-8 或其它非 C locale 时**不改写**调用者环境（只动 `LC_CTYPE`，不碰 `LC_ALL` 等）。
+3. 最终仍不是 UTF-8（候选全部失败，或当前是非 C 的非 UTF-8 locale）时，打印当前 locale、
+   已尝试的候选与可操作建议，并 **`quit(status = 2)`**——不运行任何断言，避免把 locale
+   问题伪装成 12 条统计 FAIL。
+
+失败时的建议（任选其一）：
+
+```bash
+# Linux：glibc 自带 C.UTF-8（覆盖环境里的 LC_ALL=C）
+LC_ALL=C.UTF-8 npm run validate:stat
+# 已生成 en_US.UTF-8 的 Linux / macOS
+LANG=en_US.UTF-8 npm run validate:stat
+# 直接调用（Rscript 在 PATH 上时）
+LC_ALL=C.UTF-8 Rscript scripts/validate/run_validation.R
+```
+
+- **Windows**：正常 R 4.6 的默认 `LC_CTYPE` 是 `Chinese (Simplified)_China.utf8`（含 `utf8`，不改写）。
+  强制 `Sys.setlocale("LC_CTYPE", "C")` 后：`C.UTF-8` 不存在（返回空），`en_US.UTF-8` 可用
+  （本机 R 4.6.0/UCRT 实测 1215 PASS）；若 `en_US.*` 也不可用，最后回落到
+  `Sys.setlocale("LC_CTYPE", "")` → `Chinese (Simplified)_China.utf8`。
+- 自检：`Rscript -e 'cat(Sys.getlocale("LC_CTYPE"), "\n")'`，输出应含 `UTF-8` / `utf8`。
+- 退出码：`0` = 全部断言 PASS；`1` = 有 FAIL（或 Rscript 找不到等环境错误）；
+  `2` = 非 UTF-8 locale 且自动切换失败（**未运行断言**）。
+
+> 实测（2026-12-31，R 4.6.0 / Windows）：`LC_CTYPE=en_US.UTF-8` 启动 → 不改写、1215 PASS；
+> `LC_CTYPE=C` 启动 → 自动切到 `en_US.UTF-8`、1215 PASS；模拟所有候选不可用 → exit 2、
+> 0.2s 内停止且不写结果文件。
+
+### 3.2 结果文件 `VALIDATION_RESULTS.md` 与 CI 干净基线断言（v0.3.8 / T110）
+
+`scripts/validate/VALIDATION_RESULTS.md` 是**入库存档的基线结果**（不是运行时依赖；产品打包会排除
+`scripts/`）。每次 `npm run validate:stat` 都会就地重写它（`生成时间` 更新属正常现象，随改动一起提交即可）。
+
+CI 的 `stat-validation.yml` 在 **R 验证运行之前**（checkout 之后）有一步
+「断言提交版 VALIDATION_RESULTS.md 为干净基线（T110）」，检查**提交版**：
+
+- 文件存在；`fixtures 目录：generated`（不能是 `_hooked_demo`，且全文不得出现 `_hooked_demo`）；
+- 汇总行 `**汇总：PASS 1215 / 1215**`（PASS == 总数 == 当前基线 `1215`）；
+- `断言总数：**1215**（PASS 1215 / FAIL 0）`；无 `| FAIL |` 明细行、无非零 `FAIL N` 计数
+  （文件里唯一允许的 `FAIL` 字样是 `PASS N / FAIL 0` 这一口径）；
+- `| PASS |` 明细行数 == 1215（防止汇总行与明细脱节 / 文件被截断）。
+
+**为什么必须在 R 运行前检查**：`run_validation.R` 会重写该文件，之后看到的只是本轮新结果，
+不再是提交版。若你重新生成了结果文件，请把**干净的**新结果一并提交。
+若方法 / 断言数合法增长，请同时更新工作流步骤里的 `expected_total` 与结果文件。
+
+> 失败能力注入实验（§6.1）会故意把该文件写成“带注入 FAIL / `_hooked_demo`”的版本；
+> 本地 harness 用备份 + 无条件恢复兜底，CI 这条断言兜最后一层——即使注入实验被硬杀留下污染，
+> 提交版也过不了 CI。
 
 手动只跑生成器：
 
@@ -245,8 +309,10 @@ raw 0.4878 / std 0.4905 逐位相同），那是因为当时那份数据**没有
   不是"估计是否等于真值"。真值恢复另有一条独立断言
   （`truth.std_load.max_abs_error`，容差 0.02），它依赖 fixtures 的已知真值，
   且仅在正确模型场景下断言（失配场景真值不适用）。
-- `VALIDATION_RESULTS.md` 是**本机 R 自动生成的产物**，随 R 版本/平台变化，
-  不构成对某个已提交 commit 的独立证据；CI 会在每次运行时重新生成并比对。
+- `VALIDATION_RESULTS.md` 是**本机 R 自动生成的产物**，随 R 版本/平台变化（`R 版本` /
+  `生成时间` 等），不构成对某个已提交 commit 的独立证据。提交版的硬性要求是**干净基线**
+  （全 PASS、`fixtures 目录：generated`），由 CI 在 R 运行前断言（见 §3.2）；CI 随后在
+  runner 上重新生成全量结果并上传 artifact。
 - 缺少 `psych` 时信度分析用两条 base R 独立路径，覆盖强度足够；安装 `psych` 只是增加
   第二方实现作为额外交叉验证。
 - `lavaan` 同理：本机未安装，且项目红线是零外部 R 包依赖。CFA/SEM 的拟合指标按
@@ -273,17 +339,37 @@ raw 0.4878 / std 0.4905 逐位相同），那是因为当时那份数据**没有
 Rscript scripts/validate/prove_failure_ability.R
 # 等价写法
 npm run validate:oracle-failure
-# 退出码 0 = 八处注入都成功让断言变红（即验证脚本确实有判别力）
-# 退出码 1 = 基线不干净，或注入未被捕获（验证脚本存在盲区）
+# 退出码 0 = 全部注入都成功让断言变红（注入副本退出码为 1，harness 已断言）
+# 退出码 1 = 基线不干净，或存在注入未被捕获（验证脚本存在盲区）
+# 退出码 2 = harness 自身出错（注入点未唯一匹配 / 注入副本语法错误 / 收尾恢复失败）
+# 退出码 130 = 被 Ctrl-C（SIGINT）中断（已清理临时产物并恢复结果文件）
 ```
 
-它把 `run_validation.R` 复制成临时副本，向八处 oracle 注入**语义错误**
+它把 `run_validation.R` 复制成临时副本，向 oracle 注入 13 处**语义错误**
 （不是语法错误——语法错误只能证明 `parse` 失败，证明不了断言有判别力），
-运行后核对退出码为 1 且**每个**注入点都有断言变红，最后删除临时副本。
+运行后核对注入副本退出码为 1 且**每个**注入点都有断言变红；另做 1 处独立的
+「绕过统一读表入口」实验（`_hooked_demo`，只篡改 fixture 副本，不篡改 oracle）。
+当前共 14 个 probe；临时副本会被删除。
 
 > ⚠️ **第 0 步先检查基线是否全 PASS**。基线本身有 FAIL 时，"注入后 exit 1"
 > 证明不了任何事——那个 exit 1 可能是原有 FAIL 造成的，与注入无关。
 > 本 harness 把这一步做成**硬前置**：基线不干净直接退出 1 并打印基线 FAIL 明细。
+> 基线因 locale 自适应失败而 exit 2（未产出 FAIL 行）时，还会打印日志尾部帮助定位。
+
+> 🛡️ **结果文件防污染 / 无条件恢复（v0.3.8 / T110）**：注入副本和 (10) `_hooked_demo`
+> 实验都会重写 `VALIDATION_RESULTS.md`；后者在旧版里位于“重跑干净版”之后，**即使正常跑完**
+> 也会留下 `fixtures 目录：_hooked_demo` + 2 条 FAIL。现在 harness 开始时把当前结果文件
+> 备份到临时目录，主体包在函数中，用 `on.exit` + 显式收尾保证**正常结束 / 抛错 / Ctrl-C
+> 中断**三种路径都清理 `_failure_demo.R` / `_hooked_demo` 并恢复结果文件：
+>
+> 1. 运行前文件是干净基线 → **逐字节还原**（文件内 `生成时间` 不变，git 无 diff）；
+> 2. 运行前文件缺失或已被上一次硬杀污染 → 用**本轮基线验证通过后的干净快照**修复
+>    （“下次运行兜底”，不会把污染再恢复回来）；
+> 3. 运行前不干净且本轮基线也没过 → 原样还原，不掩盖问题。
+>
+> 正常路径仍保留“重跑干净版”作为额外确认；最终以备份/快照还原为准。硬杀
+> （SIGKILL / 任务管理器结束进程 / 关闭终端）无法执行 R 收尾代码，这类情况由 CI 的提交版
+> 断言（§3.2）与下一次运行兜底。
 
 | # | 方法 | 注入内容 | 变红的断言 |
 |---|---|---|---|
@@ -296,8 +382,16 @@ npm run validate:oracle-failure
 | 7 | 路径分析 | indirect 置 0 | `PATH_EFFECT.x>y.indirect` / `.total` / `discriminant.total_gt_direct` |
 | 8 | SEM | CFI 与 TLI 互换 | `SEM_FIT.cfi` |
 
-本机实测（R 4.6.0）：**基线 839 断言全 PASS（exit 0）→ 注入后 PASS 797 / FAIL 42（exit 1）**，
-八处注入各自都有断言变红，harness 自身退出码 0。
+> 上表是 v0.3.1 / v0.3.2 的 8 处基础注入；v0.3.3–v0.3.5 又追加 6 个 probe：
+> `CfaCR`、`DataQualityHook`（独立 `_hooked_demo` 实验）、`HierDeltaF`、`LogitOR`、
+> `LogitAccuracy`、`SplitHalfSB`。当前 harness 共 **14 个 probe**，逐个要求“变红（有判别力）”。
+
+本机实测（R 4.6.0 / Windows，2026-12-31）：**基线 1215 断言全 PASS（exit 0）→ 注入后
+PASS 1153 / FAIL 62（exit 1）**，14 个注入点各自都有断言变红，harness 自身退出码 0；
+结束后 `VALIDATION_RESULTS.md` 与运行前**逐字节一致**（SHA-256 相同，文件内 `生成时间`
+未变），无 `_failure_demo.R` / `_hooked_demo` 残留。另用临时副本模拟「注入中途 `stop()`」→
+exit 2、恢复且无残留；模拟「SIGINT 中断」→ exit 130、恢复且无残留；从历史污染版
+（`4f29ea8^`）出发 → 恢复阶段自动替换为本轮干净快照。
 
 > 💡 本 harness 在 v0.3.2 开发期**自己抓到过一个盲区**：第 5 处注入最初改的是
 > `b3_centered` 变量，但那只喂给"中心化不变式"断言、**不驱动** `MOD_COEF.x_w`，
@@ -389,6 +483,11 @@ Rscript scripts/validate/crosscheck.R     # foreign 独立交叉校验
   **Electron 33.4.11 / Node 20.18.3** 下运行（即应用真实运行期）。`verify_ipc.cjs` 的 63 项检查
   在迁移前也曾于 Electron 的 Node 20.18.3 下跑过 63/63，但仓库内脚本的默认运行期是 Node 24
   —— 只有 `verify:packaged` 覆盖应用运行期。
+- **打包不包含本目录（v0.3.8 / T114）**：`electron-builder.json5` 的 `files` 已排除 `scripts/`、
+  `docs/`、`config/`、`.github/`、`CHANGELOG.md`、`*.bat`、`.npmrc`（保留 `LICENSE`、`README*`
+  与运行时必需的 `out/`、`node_modules/`、`package.json`；`rScripts` / `officecli` / 图标走
+  `extraResources`）。因此 `scripts/validate/` 只存在于源码仓库与 CI，不会进入用户的 `app.asar`；
+  `verify:packaged` 也只依赖 `app.asar` 里的 `out/` 与 `resources/`，不依赖这些开发目录。
 
 ### 给新增 harness 的一条硬规则：包装 `child_process.execFile` 会毁掉 `promisify`
 
@@ -436,4 +535,3 @@ stub.execFile[promisify.custom] = (file, args, opts) => {
 
 > 这些 harness **不进入** `npm test` 与 `ci.yml`：门禁保持 hermetic（无 R、无 officecli、无打包产物也能跑），
 > 而制品级验收按需执行。要拿到全绿，需要在装有 `ggplot2`/`showtext` 的 R 库上运行（`RWB_LIBS` 可指向该库）。
-

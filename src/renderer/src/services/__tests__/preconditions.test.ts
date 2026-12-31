@@ -7,12 +7,16 @@
  *   常量列、卡方期望频数、EFA/CFA/SEM/Harman 样本与题项、回归 n<k+2、
  *   Logistic 最小类别 <5 等；
  * - 缺失值口径（dataService 哨兵：NA / 空串 / -999 算缺失，99 不算）与
- *   「RI 端先剔除结局缺失再数分组」等边界不误拦的情况。
+ *   「R 端先剔除结局缺失再数分组」等边界不误拦的情况；
+ * - T111 软 / 硬分级（v0.3.8）：仅 `expectedFrequencyLow`（2×2 与更大列联表）与
+ *   `logisticSmallClass` 标 `overridable: true`；其余硬阻断不设该字段；
+ *   `canOverrideIssues()` 的空数组 / 全软 / 混合语义。
  *
  * 所有数据都是确定性合成数据（无随机数），不依赖 locale。
  */
 import { describe, expect, it } from 'vitest'
 import {
+  canOverrideIssues,
   checkPreconditions,
   type PreconditionColumn,
   type PreconditionInput,
@@ -71,6 +75,9 @@ function expectSampleTooSmall(issues: PreconditionIssue[], n: number, min: numbe
     params: { n, min },
     suggestionKey: 'precondition.sampleTooSmall.suggestion'
   })
+  // T111：样本量不足是硬阻断，不得标为可覆盖
+  expect(issues[0].overridable).toBeUndefined()
+  expect(canOverrideIssues(issues)).toBe(false)
 }
 
 /**
@@ -917,7 +924,7 @@ describe('卡方检验（chisquare）', () => {
     expect(issues.map((issue) => issue.params?.var)).toEqual(['a', 'b'])
   })
 
-  it('2×2 低期望频数（n=16，期望各 4）→ expectedFrequencyLow + Fisher 建议', () => {
+  it('2×2 低期望频数（n=16，期望各 4）→ expectedFrequencyLow + Fisher 建议（可覆盖软提示）', () => {
     const data = contingencyFrame(
       ['A', 'B'],
       ['Y', 'N'],
@@ -943,9 +950,27 @@ describe('卡方检验（chisquare）', () => {
     })
     // Fisher 建议不带参数
     expect(issues[0].suggestionParams).toBeUndefined()
+    // T111：expectedFrequencyLow 全部为可覆盖软提示（2×2 随附 FISHER 的情形也能确认后继续）
+    expect(issues[0].overridable).toBe(true)
+    expect(canOverrideIssues(issues)).toBe(true)
+    // 分级字段是「新增」：key / params / suggestion 文本与原断言完全一致，整个对象形状精确钉住
+    expect(issues[0]).toEqual({
+      key: 'precondition.expectedFrequencyLow',
+      params: {
+        var1: 'group',
+        var2: 'outcome',
+        n: 16,
+        lowCells: 4,
+        totalCells: 4,
+        lowPct: '100.0',
+        minExpected: '4.00'
+      },
+      suggestionKey: 'precondition.expectedFrequencyLow.fisherSuggestion',
+      overridable: true
+    })
   })
 
-  it('2×3 低期望频数（3/6 单元格 <5）→ expectedFrequencyLow + 合并类别/增大样本建议', () => {
+  it('2×3 低期望频数（3/6 单元格 <5）→ expectedFrequencyLow + 合并类别/增大样本建议（可覆盖软提示）', () => {
     const data = contingencyFrame(
       ['A', 'B'],
       ['c1', 'c2', 'c3'],
@@ -966,6 +991,23 @@ describe('卡方检验（chisquare）', () => {
         minExpected: '3.33'
       },
       suggestionKey: 'precondition.expectedFrequencyLow.mergeSuggestion'
+    })
+    // T111：更大列联表的低期望频数也是可覆盖软提示（生成器只 WARN 后继续）
+    expect(issues[0].overridable).toBe(true)
+    expect(canOverrideIssues(issues)).toBe(true)
+    expect(issues[0]).toEqual({
+      key: 'precondition.expectedFrequencyLow',
+      params: {
+        var1: 'group',
+        var2: 'outcome',
+        n: 30,
+        lowCells: 3,
+        totalCells: 6,
+        lowPct: '50.0',
+        minExpected: '3.33'
+      },
+      suggestionKey: 'precondition.expectedFrequencyLow.mergeSuggestion',
+      overridable: true
     })
   })
 
@@ -1267,7 +1309,7 @@ describe('Logistic 回归（logistic_regression）', () => {
     ])
   })
 
-  it('最小类别 <5（30 行中 26/4）→ logisticSmallClass + 建议（阻断）', () => {
+  it('最小类别 <5（30 行中 26/4）→ logisticSmallClass + 建议（可覆盖软提示）', () => {
     const y = [
       ...Array.from({ length: 26 }, () => 0),
       ...Array.from({ length: 4 }, () => 1)
@@ -1281,6 +1323,16 @@ describe('Logistic 回归（logistic_regression）', () => {
       params: { var: 'y', level: '1', n: 4, min: 5 },
       suggestionKey: 'precondition.logisticSmallClass.suggestion',
       suggestionParams: { level: '1', n: 4, min: 5 }
+    })
+    // T111：生成器只 LOGIT_WARN 后继续 → 标为可覆盖软提示；key / params / suggestion 不变
+    expect(issues[0].overridable).toBe(true)
+    expect(canOverrideIssues(issues)).toBe(true)
+    expect(issues[0]).toEqual({
+      key: 'precondition.logisticSmallClass',
+      params: { var: 'y', level: '1', n: 4, min: 5 },
+      suggestionKey: 'precondition.logisticSmallClass.suggestion',
+      suggestionParams: { level: '1', n: 4, min: 5 },
+      overridable: true
     })
   })
 
@@ -1307,6 +1359,9 @@ describe('Logistic 回归（logistic_regression）', () => {
     expect(issues.every((issue) => issue.key === 'precondition.logisticSmallClass')).toBe(
       true
     )
+    // T111：该规则「全部」issue 都可覆盖（多条小类别也全为软提示）
+    expect(issues.every((issue) => issue.overridable === true)).toBe(true)
+    expect(canOverrideIssues(issues)).toBe(true)
   })
 
   it('常量自变量 → constantVariable', () => {
@@ -2392,5 +2447,201 @@ describe('24 个注册方法：典型正常数据全部返回 []（不误拦）'
   it.each(METHODS.map((method) => [method.id]))('%s：典型数据返回 []', (methodId) => {
     const input = buildTypical(methodId)
     expect(checkPreconditions(input)).toEqual([])
+  })
+})
+
+/* ══════════════════════════════════════════════════════════════════════
+ * 九、软 / 硬分级（v0.3.8 / T111）：overridable 与 canOverrideIssues()
+ *
+ * 口径：
+ * - 仅 expectedFrequencyLow（所有该规则 issue，含 2×2 与更大列联表）与
+ *   logisticSmallClass（所有该规则 issue）带 overridable: true —— 这两处生成器会
+ *   继续执行、只发统计警告；
+ * - 其余规则不设 overridable（等价 false）＝ 硬阻断；
+ * - checkPreconditions 的返回语义不变：有 issue 仍返回非空数组（可覆盖 ≠ 自动放行）。
+ * ══════════════════════════════════════════════════════════════════════ */
+
+describe('T111 软 / 硬分级：可覆盖规则、硬阻断与 canOverrideIssues()', () => {
+  /** 2×2 低期望频数（n=16，期望各 4）：生成器会照算卡方并随附 FISHER 行 */
+  function lowExpected2x2(): PreconditionIssue[] {
+    return run(
+      'chisquare',
+      contingencyFrame(
+        ['A', 'B'],
+        ['Y', 'N'],
+        [
+          [7, 1],
+          [1, 7]
+        ]
+      ),
+      { depVars: ['group', 'outcome'] }
+    )
+  }
+
+  /** Logistic 最小类别 <5（30 行中 26/4）：生成器只 LOGIT_WARN 后继续 */
+  function smallLogisticClass(): PreconditionIssue[] {
+    const y = [
+      ...Array.from({ length: 26 }, () => 0),
+      ...Array.from({ length: 4 }, () => 1)
+    ]
+    const x = Array.from({ length: 30 }, (_, i) => ((i * 7) % 23) + i * 0.031)
+    return run('logistic_regression', table(num('y', y), num('x', x)), {
+      depVars: ['y', 'x']
+    })
+  }
+
+  const hardCases: { name: string; key: string; issues: () => PreconditionIssue[] }[] = [
+    {
+      name: '无数据 noData',
+      key: 'precondition.noData',
+      issues: () =>
+        checkPreconditions({
+          methodId: 'descriptive',
+          columns: [{ name: 'x', type: 'numeric' }],
+          rows: [],
+          depVars: ['x']
+        })
+    },
+    {
+      name: '样本量不足 sampleTooSmall',
+      key: 'precondition.sampleTooSmall',
+      issues: () => run('descriptive', table(num('x', [1])), { depVars: ['x'] })
+    },
+    {
+      name: '类型不符 numericRequired',
+      key: 'precondition.numericRequired',
+      issues: () =>
+        run('descriptive', table(str('label', ['a', 'b', 'c', 'd'])), {
+          depVars: ['label']
+        })
+    },
+    {
+      name: '分组水平不足 groupLevelsTooFew',
+      key: 'precondition.groupLevelsTooFew',
+      issues: () =>
+        run(
+          'anova',
+          table(str('group', ['A', 'A', 'A', 'A']), num('score', [1, 2, 3, 4])),
+          { depVars: ['score'], groupVar: 'group' }
+        )
+    },
+    {
+      name: '常量列 constantVariable',
+      key: 'precondition.constantVariable',
+      issues: () =>
+        run('ttest_one', table(num('score', [5, 5, 5, 5])), { depVars: ['score'] })
+    },
+    {
+      name: '重复角色 duplicateRoleVariable',
+      key: 'precondition.duplicateRoleVariable',
+      issues: () =>
+        run('correlation', table(num('x', [1, 2, 3, 4]), num('y', [2, 1, 4, 3])), {
+          depVars: ['x', 'x']
+        })
+    },
+    {
+      name: '卡方类别不足 chisquareLevelsTooFew',
+      key: 'precondition.chisquareLevelsTooFew',
+      issues: () =>
+        run(
+          'chisquare',
+          table(str('group', ['A', 'A', 'B', 'B']), str('outcome', ['Y', 'Y', 'Y', 'Y'])),
+          { depVars: ['group', 'outcome'] }
+        )
+    },
+    {
+      name: 'Logistic 结局水平非法 logisticOutcomeLevels',
+      key: 'precondition.logisticOutcomeLevels',
+      issues: () =>
+        run(
+          'logistic_regression',
+          table(
+            num(
+              'y',
+              Array.from({ length: 20 }, () => 1)
+            ),
+            num(
+              'x',
+              Array.from({ length: 20 }, (_, i) => i + 0.1)
+            )
+          ),
+          { depVars: ['y', 'x'] }
+        )
+    }
+  ]
+
+  it('2×2 expectedFrequencyLow：返回非空（不自动放行），唯一 issue 可覆盖', () => {
+    const issues = lowExpected2x2()
+    expect(issues).toHaveLength(1)
+    expect(issues[0].key).toBe('precondition.expectedFrequencyLow')
+    expect(issues[0].overridable).toBe(true)
+    expect(canOverrideIssues(issues)).toBe(true)
+  })
+
+  it('logisticSmallClass：返回非空（不自动放行），可覆盖', () => {
+    const issues = smallLogisticClass()
+    expect(issues).toHaveLength(1)
+    expect(issues[0].key).toBe('precondition.logisticSmallClass')
+    expect(issues[0].overridable).toBe(true)
+    expect(canOverrideIssues(issues)).toBe(true)
+  })
+
+  it.each(hardCases)(
+    '硬阻断：$name → overridable 不设为 true，canOverrideIssues 为 false',
+    (c) => {
+      const issues = c.issues()
+      expect(keys(issues)).toContain(c.key)
+      expect(issues[0].overridable).toBeUndefined()
+      expect(issues.every((issue) => issue.overridable !== true)).toBe(true)
+      expect(canOverrideIssues(issues)).toBe(false)
+    }
+  )
+
+  it('混合 hard + soft（Logistic 常量自变量 + 最小类别 <5）：两类 issue 同时返回，仍不可覆盖', () => {
+    const y = [
+      ...Array.from({ length: 26 }, () => 0),
+      ...Array.from({ length: 4 }, () => 1)
+    ]
+    // x1 恒定 → constantVariable（硬阻断）；x2 有变异 → 仅剩最小类别 <5（软提示）
+    const x1 = Array.from({ length: 30 }, () => 3)
+    const x2 = Array.from({ length: 30 }, (_, i) => ((i * 11) % 17) + i * 0.07)
+    const data = table(num('y', y), num('x1', x1), num('x2', x2))
+    const issues = run('logistic_regression', data, { depVars: ['y', 'x1', 'x2'] })
+
+    expect(keys(issues)).toEqual([
+      'precondition.constantVariable',
+      'precondition.logisticSmallClass'
+    ])
+    expect(issues[0].overridable).toBeUndefined()
+    expect(issues[1].overridable).toBe(true)
+    // 只要有一条硬阻断 → 不得给出「仍要运行」出口
+    expect(canOverrideIssues(issues)).toBe(false)
+  })
+
+  it('canOverrideIssues：空数组 / 全软 / 全硬 / 混合 / 显式 false 的语义', () => {
+    expect(canOverrideIssues([])).toBe(false)
+    expect(
+      canOverrideIssues([{ key: 'precondition.expectedFrequencyLow', overridable: true }])
+    ).toBe(true)
+    expect(
+      canOverrideIssues([
+        { key: 'precondition.expectedFrequencyLow', overridable: true },
+        { key: 'precondition.logisticSmallClass', overridable: true }
+      ])
+    ).toBe(true)
+    // 硬阻断省略 overridable
+    expect(
+      canOverrideIssues([
+        { key: 'precondition.expectedFrequencyLow', overridable: true },
+        { key: 'precondition.sampleTooSmall' }
+      ])
+    ).toBe(false)
+    // 显式 false 同样视为硬阻断
+    expect(
+      canOverrideIssues([
+        { key: 'precondition.expectedFrequencyLow', overridable: true },
+        { key: 'precondition.logisticSmallClass', overridable: false }
+      ])
+    ).toBe(false)
   })
 })
